@@ -25,6 +25,8 @@ ureq = { version = "3.6", default-features = false, features = ["native-tls-no-d
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 cpal = "0.18.2"
+# runs the models that take a song apart; the runtime itself is downloaded when it is first asked for
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-24"] }
 vst3-host = { version = "0.12", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

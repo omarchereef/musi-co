@@ -20,6 +20,7 @@ pub mod press;
 pub mod rider;
 pub mod real;
 pub mod sample;
+pub mod stems;
 pub mod store;
 pub mod swift;
 pub mod voice;

@@ -30,6 +30,7 @@ mod looper;
 mod settings;
 mod shelf;
 mod sky;
+mod split;
 mod top;
 mod update;
 mod viz;
@@ -43,6 +44,7 @@ fn main() -> eframe::Result {
     match (args.get(1).map(String::as_str), args.get(2)) {
         (Some("--plugin"), Some(mem)) => std::process::exit(vst::child::run(mem)),
         (Some("--mcp"), _) => std::process::exit(mcp::run(&musico_core::store::Dirs::find())),
+        (Some("--split"), _) => std::process::exit(split::child(&args[2..])),
         (Some("--probe"), Some(path)) => std::process::exit(vst::child::probe(path)),
         _ => {}
     }

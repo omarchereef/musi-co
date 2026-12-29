@@ -212,9 +212,13 @@ impl App {
         let b = round(ui, "bell", 32.0, false);
         icon(ui.painter(), b.rect.center(), 17.0, "win:bell", if new.is_some() { t.text } else { t.muted });
         if new.is_some() { let c = b.rect.center() + vec2(6.0, -7.0); ui.painter().circle_filled(c, 5.5, t.top1); ui.painter().circle_filled(c, 4.0, t.accent); }
-        let b = b.on_hover_text(match &new { Some(v) => format!("Musi-Co {v} is ready"), None => "Updates".into() });
-        if b.clicked() && new.is_none() { self.look_for_update(true); }
-        Popup::from_toggle_button_response(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| { ui.set_width(330.0); ui.label(RichText::new("Updates").font(head(14.0))); self.update_ui(ui); });
+        let job = self.split_part();
+        if let Some((_, x)) = &job { arc(ui.painter(), b.rect.center(), 14.0, 0.0, std::f32::consts::TAU * x.clamp(0.03, 1.0), Stroke::new(2.0, t.accent)); }
+        let b = b.on_hover_text(match (&new, &job) { (_, Some((w, x))) => format!("{w}… {:.0}%", x * 100.0), (Some(v), _) => format!("Musi-Co {v} is ready"), _ => "Updates and downloads".into() });
+        if b.clicked() && new.is_none() && job.is_none() { self.look_for_update(true); }
+        Popup::from_toggle_button_response(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| { ui.set_width(330.0);
+            if let Some((w, x)) = &job { ui.label(RichText::new("Under way").font(head(14.0))); if ui.add(ProgressBar::new(*x).desired_width(316.0).text(format!("{w}: {:.0}%", x * 100.0))).interact(Sense::click()).clicked() { self.wins.open(&self.ctx.clone(), Win::Split); } ui.add_space(6.0); }
+            ui.label(RichText::new("Updates").font(head(14.0))); self.update_ui(ui); });
         x
     }
     /// The window has no frame of its own, so its edges are sized here.
@@ -367,6 +371,7 @@ impl App {
         });
         menu(ui, "TOOLS", &mut |ui| {
             if it(ui, "Plugin library", "F8") { self.open_shelf(); }
+            if it(ui, "Split a song into stems…", "") { self.wins.open(&ctx, Win::Split); }
             if it(ui, "Sound map", "") { self.wins.open(&ctx, Win::Sky); }
             if it(ui, "Sound library", "Shift+F8") { self.open_sounds(); }
             if it(ui, "Record audio…", "") { self.open_recorder(); }

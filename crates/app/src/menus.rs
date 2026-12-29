@@ -124,6 +124,7 @@ impl App {
         } else {
             let Some(ch) = s.channel(&c.target) else { return };
             header(ui, &ch.name);
+            if item(ui, "Split into stems…", "") { self.split_open(&id); }
             if item(ui, "Show its mixer track", "F9") { self.ins = ch.insert.unwrap_or(0); self.wins.open(&ctx, Win::Mixer); }
             if item(ui, "Rename…", "") { let t = target.clone(); self.rename("Rename the sound", &ch.name, move |d, n| if let Some(p) = d.channel_mut(&t) { p.name = n; }); }
             let t = target.clone();
