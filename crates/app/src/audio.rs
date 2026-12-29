@@ -543,17 +543,19 @@ mod tests {
         let (m, mic) = open_mic(&Want::default(), &h, &h.default_output_device().unwrap(), 48000, BufferSize::Default, Some(to), &Default::default(), &back).unwrap();
         eprintln!("into {n}, out of {mic}");
         s.play().unwrap(); m.play().unwrap();
-        let (t0, mut made) = (Instant::now(), 0u64);
-        while t0.elapsed() < Duration::from_secs(5) {
+        let (t0, mut made, mut x) = (Instant::now(), 0u64, vec![]);
+        // five seconds from when the other end begins to listen, which can take it a while
+        while x.len() < 48000 * 5 && t0.elapsed() < Duration::from_secs(15) {
+            while let Ok(v) = heard.pop() { x.push(v[0]); } // a full buffer would be taken for a computer that slept
             while (made as f64) < t0.elapsed().as_secs_f64() * 44100.0 { f.begin(441); for _ in 0..441 { let x = ((made % 44100) as f32 * 440.0 / 44100.0 * std::f32::consts::TAU).sin() * 0.5; f.push([x, x]); made += 1; } }
             std::thread::sleep(Duration::from_millis(3));
         }
-        let mut x = vec![]; while let Ok(v) = heard.pop() { x.push(v[0]); }
+        assert!(x.len() >= 48000 * 5, "only {} samples heard", x.len());
         let x = &x[x.len() / 2..];
         let hz = x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * 48000.0 / x.len() as f32;
         let top = x.chunks(480).map(|c| c.iter().fold(0f32, |m, v| m.max(v.abs()))).collect::<Vec<_>>();
         eprintln!("{hz} Hz, {} of {} pieces silent", top.iter().filter(|t| **t < 0.1).count(), top.len());
-        assert!((hz - 440.0).abs() < 8.0, "{hz} Hz");
+        assert!((hz - 440.0).abs() < 8.0 && top.iter().all(|t| *t > 0.1), "{hz} Hz");
         drop((s, m));
         let a = Audio::start(|| ());
         a.open(Want { asio: true, send_on: true, ..Default::default() });
