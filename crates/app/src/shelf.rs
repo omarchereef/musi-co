@@ -16,15 +16,15 @@ struct Tile { name: String, about: String, cat: String, glyph: String, color: Co
 #[derive(Default)]
 pub struct Shelf { pub open: bool, fresh: bool, find: String, cat: String, tiles: Vec<Tile>, item: Option<Tile>, pub trial: Option<Channel>, genre: String, keep_tempo: bool }
 
-const FX: [(&str, &str, &str, &str); 19] = [("eq", "EQ & filter", "waves", "#5B8CFF"), ("filter", "EQ & filter", "leaf", "#4FC3F7"), ("comp", "Dynamics", "knob", "#E8B04B"), ("limiter", "Dynamics", "bolt", "#FF8A3D"), ("ducker", "Dynamics", "headphones", "#F2D94E"),
+const FX: [(&str, &str, &str, &str); 22] = [("eq", "EQ & filter", "waves", "#5B8CFF"), ("filter", "EQ & filter", "leaf", "#4FC3F7"), ("comp", "Dynamics", "knob", "#E8B04B"), ("limiter", "Dynamics", "bolt", "#FF8A3D"), ("ducker", "Dynamics", "headphones", "#F2D94E"),
     ("reverb", "Space", "cloud", "#8C9BFF"), ("delay", "Space", "clock", "#C98BFF"), ("chorus", "Modulation", "waves", "#2FD3B5"), ("widener", "Modulation", "globe", "#4CC38A"), ("dist", "Colour", "flame", "#FF5A3C"), ("autotune", "Vocal", "mic", "#FF8A3D"), ("pitch", "Vocal", "note", "#F27BB0"),
-    ("deesser", "Vocal", "waves", "#56CCF2"), ("gate", "Dynamics", "knob", "#9BD36A"), ("multiband", "Dynamics", "bolt", "#E8862B"), ("phaser", "Modulation", "waves", "#C98BFF"), ("flanger", "Modulation", "waves", "#5BC0F8"), ("tremolo", "Modulation", "clock", "#2FD3B5"), ("lofi", "Colour", "flame", "#F2994A")];
+    ("deesser", "Vocal", "waves", "#56CCF2"), ("gate", "Dynamics", "knob", "#9BD36A"), ("multiband", "Dynamics", "bolt", "#E8862B"), ("phaser", "Modulation", "waves", "#C98BFF"), ("flanger", "Modulation", "waves", "#5BC0F8"), ("tremolo", "Modulation", "clock", "#2FD3B5"), ("lofi", "Colour", "flame", "#F2994A"), ("pressure", "Dynamics", "knob", "#FF6B5E"), ("sweet", "Dynamics", "sparkle", "#C98BFF"), ("rider", "Vocal", "mic", "#4FC3F7")];
 
 fn curve(k: &str, t: f32) -> f32 {
     match k {
-        "eq" => 0.5 + 0.3 * (t * 6.0).sin() * (-t).exp(), "filter" => if t < 0.6 { 0.75 } else { 0.75 - (t - 0.6) * 1.8 }, "comp" | "multiband" => if t < 0.55 { t } else { 0.55 + (t - 0.55) * 0.25 }, "limiter" => t.min(0.72), "gate" => if t < 0.35 { 0.05 } else { t },
-        "dist" | "lofi" => 0.5 + 0.45 * ((t - 0.5) * 6.0).tanh(), "reverb" => (-t * 3.2).exp() * 0.9, "delay" => { let q = (t * 5.0).floor(); if t * 5.0 - q < 0.14 { 0.85 * 0.6f32.powf(q) } else { 0.05 } }
-        "chorus" => 0.5 + 0.3 * (t * 14.0).sin() * (t * 3.0).sin(), "widener" => 0.5 + 0.4 * (t * 9.0).sin() * t, "ducker" => 0.2 + 0.6 * ((t * 4.0).fract() * 3.0).min(1.0), _ => 0.5 + 0.3 * (t * 8.0).sin(),
+        "eq" => 0.5 + 0.3 * (t * 6.0).sin() * (-t).exp(), "filter" => if t < 0.6 { 0.75 } else { 0.75 - (t - 0.6) * 1.8 }, "comp" | "multiband" | "pressure" => if t < 0.55 { t } else { 0.55 + (t - 0.55) * 0.25 }, "limiter" => t.min(0.72), "gate" => if t < 0.35 { 0.05 } else { t },
+        "dist" | "lofi" | "sweet" => 0.5 + 0.45 * ((t - 0.5) * 6.0).tanh(), "reverb" => (-t * 3.2).exp() * 0.9, "delay" => { let q = (t * 5.0).floor(); if t * 5.0 - q < 0.14 { 0.85 * 0.6f32.powf(q) } else { 0.05 } }
+        "chorus" => 0.5 + 0.3 * (t * 14.0).sin() * (t * 3.0).sin(), "widener" => 0.5 + 0.4 * (t * 9.0).sin() * t, "rider" => 0.2 + (t * 5.0).floor() * 0.14, "ducker" => 0.2 + 0.6 * ((t * 4.0).fract() * 3.0).min(1.0), _ => 0.5 + 0.3 * (t * 8.0).sin(),
     }.clamp(0.0, 1.0)
 }
 /// One plugin as a small faceplate: its icon large, its name, and keys or a curve at the foot.
@@ -79,7 +79,7 @@ impl App {
             ui.allocate_rect(ws, Sense::click_and_drag());
             shade(ui.painter(), ws, 0, mix(t.ws1, Color32::BLACK, 0.12), t.ws2);
             let top = Rect::from_min_size(ws.min + vec2(18.0, 12.0), vec2(ws.width() - 36.0, 34.0));
-            icon(ui.painter(), pos2(top.left() + 10.0, top.center().y), 20.0, "grid", t.accent);
+            icon(ui.painter(), pos2(top.left() + 10.0, top.center().y), 20.0, "win:library", t.accent);
             put(ui.painter(), pos2(top.left() + 30.0, top.center().y), Align2::LEFT_CENTER, "Plugin library", head(17.0), t.text);
             let f = Rect::from_min_size(pos2(top.left() + 190.0, top.top() + 2.0), vec2(320.0, 30.0));
             sunken(ui.painter(), f, 8);

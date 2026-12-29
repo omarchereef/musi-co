@@ -1,13 +1,28 @@
-## Musi-Co 0.8.0
+## Musi-Co 0.9.0
 
-### Written again, in Rust
-Musi-Co is now one small program with its own audio engine and its own interface. There is no Python, no JavaScript and no browser inside it, and nothing to download the first time it opens.
+Your songs open as they were and sound the same.
 
-- **It takes the place of Musi-Co 0.7.** Your songs stay where they are and show in the project library; the new version opens copies of them, so the originals never change.
-- **Voice Live** answers faster, separates one sung note from the next better, has a microphone sensitivity for mouth sounds and one for singing, and plays its own sounds when the song has none.
-- **A new song opens empty.**
-- **Plugins run in processes of their own**: one that crashes does not take your song with it.
-- **Simpler updates**: from now on an update is one file, which Musi-Co checks before it puts it in place.
+### Effects you can see and draw in the playlist
+Right-click a pattern or a sound in the playlist and choose **Add an effect with a curve**. The effect appears as a curve under the clip: draw it, bend it, or pick a ready shape. Exports follow it too.
 
-### Not in this version
-- Making music with an AI model on your own computer (ACE-Step). Online generators, the mix assistant and mastering are there. If you need it, stay on 0.7.6.
+### Sound for Discord, browsers and other apps
+**Settings › Audio › Send to other apps** gives them Musi-Co's sound live, with your voice if you like, while you keep hearing it yourself. It needs a virtual cable such as the free VB-CABLE; Musi-Co shows how to get it.
+
+### Plugins open inside Musi-Co
+The window of a VST3 plugin is now a part of Musi-Co's own window, and the computer keyboard keeps playing notes while you turn its knobs.
+
+### Music made on your own computer is back
+The AI Co-pilot offers **ACE-Step** again: free, with no key. It uses the copy that Musi-Co 0.7 installed, or installs one when you ask (about 15 GB, for an NVIDIA graphics card).
+
+### New tools
+- **Three effects**: Musi Pressure (mastering compressor), Musi Pitch Rider (tunes a voice to a key or to the notes you play), Musi Sweetener (one knob for a fuller sound).
+- **Chords**: stamp them with Ctrl + K, or let the chord window write a progression.
+- **Sound map**: every preset and pack sound as a point, those that sound alike side by side.
+- **Split into stems**: takes an audio clip apart into drums, bass, vocals and more, on your computer. The model is downloaded once.
+- **Mixer**: up to 25 effects per track, dragged into any order, with your favourites first.
+- **Also**: split a pattern by channel, note repeat, MIDI file import, and shortcuts you can change (F1).
+
+### Project library
+- Tick several songs to delete them together, after one question.
+- A new song opens with a kick, a snare, a hi-hat and a clap in the rack.
+- Patterns has an icon of its own; the squares belong to the drum pad.

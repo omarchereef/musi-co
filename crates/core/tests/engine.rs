@@ -128,6 +128,51 @@ fn playlist_clips_offsets_mutes_and_audio() {
 }
 
 #[test]
+fn a_curve_turns_its_knob_while_the_song_plays() {
+    use musico_core::curve::{WET, shape};
+    let bank = Bank::new();
+    let mut d = one("osc3", "Saw Lead", 60);
+    let (p, ch) = (d.patterns[0].id.clone(), d.channels[0].id.clone());
+    d.cur_mut().data.get_mut(&ch).unwrap().notes[0].d = 4.0;
+    d.place_pattern(&p, 0.0, 0);
+    d.mode = "song".into();
+    // everything below 20 Hz: with the effect fully on, next to nothing is left
+    let mut f = Fx::new("filter");
+    f.params = json!({"type": "lowpass", "freq": 20}).as_object().unwrap().clone();
+    let id = f.id.clone();
+    let i = d.channels[0].insert.unwrap();
+    d.mixer[i].fx.push(f);
+    let go = |d: &Song| { let (l, _) = render(d, &bank, None, SR, 0.0, |_| true).unwrap(); [rms(&l[2400..19200]), rms(&l[76800..93600])] };
+    let shut = go(&d);
+    let mut own = d.clone();
+    own.add_curve(&id, "freq", 0.0, 4.0, shape(1, 4.0, 1.0), None).unwrap();
+    let opens = go(&own);
+    assert!(opens[1] > shut[1] * 10.0 && opens[1] > opens[0] * 3.0, "{shut:?} {opens:?}");
+    d.add_curve(&id, WET, 0.0, 4.0, shape(1, 4.0, 1.0), None).unwrap();
+    let wet = go(&d);
+    assert!(wet[0] > wet[1] * 2.0, "{wet:?}");
+}
+
+#[test]
+fn a_curve_that_jumps_does_not_click() {
+    let bank = Bank::new();
+    let mut d = one("osc3", "Sub Bass", 36);
+    let (p, i) = (d.patterns[0].id.clone(), d.channels[0].insert.unwrap());
+    d.place_pattern(&p, 0.0, 0);
+    d.mode = "song".into();
+    let f = Fx::new("widener");
+    let id = f.id.clone();
+    d.mixer[i].fx.push(f);
+    let steepest = |d: &Song| { let (l, _) = render(d, &bank, None, SR, 0.0, |_| true).unwrap(); l[20000..28000].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max) };
+    let calm = steepest(&d);
+    let pt = |t: f64, v: f64| Point { t, v, c: 0.0 };
+    d.mixer[i].fx[0].kind = "lofi".into();
+    d.mixer[i].fx[0].params = json!({"bits": 16, "rate": 48000, "mix": 1}).as_object().unwrap().clone();
+    d.add_curve(&id, "@mix", 0.0, 4.0, vec![pt(0.0, 0.0), pt(1.0, 0.0), pt(1.0, 1.0), pt(4.0, 1.0)], None).unwrap();
+    assert!(steepest(&d) < calm * 3.0 + 0.01);
+}
+
+#[test]
 fn live_engine_loops_and_takes_changes_while_playing() {
     let bank = Bank::new();
     let mut d = one("keys", "Electric Piano", 60);
@@ -168,6 +213,35 @@ fn microphone_is_heard_and_recorded() {
     assert!(heard > 0.3);
     let n = rec.slots(); assert_eq!(n, 50 * 128 * 2);
     assert!((0..n).map(|_| rec.pop().unwrap().abs()).fold(0.0, f32::max) > 0.45);
+}
+
+/// Discord gets the mix, and the voice once: from the mixer when it is heard here, from the microphone when it is not.
+#[test]
+fn other_programs_get_the_mix_and_the_voice() {
+    let (mut e, mut r) = Engine::new(SR, Planner::new(SR).plan(&Song::starter("t", 120.0), &Bank::new()));
+    let mut mic = r.mic.take().unwrap();
+    let mut go = |r: &mut musico_core::engine::Remote, c: Vec<Cmd>| {
+        for c in c { r.send(c); }
+        let (mut o, mut here, mut there) = (vec![0f32; 256], vec![], vec![]);
+        for k in 0..60 {
+            for i in 0..128 { let x = ((k * 128 + i) as f32 * 0.05).sin() * 0.4; mic.push([x, x]).unwrap(); }
+            let mut s = vec![];
+            e.fill_and_send(&mut o, 2, |x| s.push(x[0]));
+            if k > 30 { here.extend(o.iter().step_by(2)); there.extend(s); }
+        }
+        (rms(&here), rms(&there))
+    };
+    let voice = 0.4 / 2f32.sqrt();
+    let (a, b) = go(&mut r, vec![Cmd::Send { gain: 1.0, voice: true }]);
+    assert!(a < 1e-4 && (b - voice).abs() < 0.01, "only there: {a} {b}");
+    let (a, b) = go(&mut r, vec![Cmd::Monitor(Some((3, 1.0)))]);
+    assert!(a > 0.1 && (a - b).abs() < 0.01, "the same in both: {a} {b}");
+    let (c, b) = go(&mut r, vec![Cmd::Send { gain: 0.5, voice: true }]);
+    assert!((c - a).abs() < 0.01 && (b - a * 0.5).abs() < 0.01, "quieter there alone: {c} {b}");
+    let (a, b) = go(&mut r, vec![Cmd::Monitor(None), Cmd::Send { gain: 1.0, voice: false }]);
+    assert!(a < 1e-4 && b < 1e-4, "no voice: {a} {b}");
+    let (a, b) = go(&mut r, vec![Cmd::Metronome(true), Cmd::Measure(true)]);
+    assert!(b < 1e-4, "no clicks: {a} {b}");
 }
 
 #[test]
@@ -261,4 +335,26 @@ fn an_eye_sees_the_notes_of_a_channel() {
     r.send(Cmd::Off { ch: k, pitch: 60 });
     run(&mut e);
     assert!(r.shared.eyes[1].notes().is_empty() && r.shared.eyes[0].hits()[60] == 0);
+}
+
+#[test]
+fn held_notes_repeat_on_the_grid() {
+    let bank = Bank::new();
+    let mut d = Song::new("t", 120.0);
+    d.add_channel("Keys", NewChannel::Synth("keys", "Marimba"));
+    let (mut e, mut r) = Engine::new(48000.0, Planner::new(48000.0).plan_wait(&d, &bank));
+    let mut hear = |secs: f32| { let mut o = vec![0f32; (secs * 48000.0) as usize * 2]; for b in o.chunks_mut(512) { e.fill(b, 2); } o.chunks(2).map(|x| x[0].abs()).collect::<Vec<f32>>() };
+    // how many times the level jumps up
+    let hits = |v: &[f32]| { let p: Vec<f32> = v.chunks(480).map(|c| c.iter().fold(0f32, |a, x| a.max(*x))).collect(); (0..p.len()).filter(|&i| p[i] > 0.01 && (i == 0 || p[i] > 1.6 * p[i - 1])).count() };
+    r.send(Cmd::Repeat(0.5));
+    r.send(Cmd::On { ch: 0, pitch: 60, vel: 110.0 });
+    // half a beat at 120 is a quarter of a second
+    let n = hits(&hear(2.0));
+    assert!((7..=9).contains(&n), "{n}");
+    r.send(Cmd::Off { ch: 0, pitch: 60 });
+    hear(1.0);
+    assert_eq!(hits(&hear(1.0)), 0);
+    r.send(Cmd::Repeat(0.0));
+    r.send(Cmd::On { ch: 0, pitch: 60, vel: 110.0 });
+    assert_eq!(hits(&hear(1.0)), 1);
 }

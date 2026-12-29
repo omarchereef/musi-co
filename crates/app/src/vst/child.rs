@@ -1,4 +1,5 @@
 //! The other side: one plugin in a process of its own. If the plugin crashes, only this process goes.
+use super::frame::{Frame, News, Place};
 use super::shm::{Bell, NOTES, Shm};
 use super::state::State;
 use musico_core::engine::QuickMath;
@@ -12,7 +13,6 @@ use std::time::{Duration, Instant};
 use vst3_host::audio::BusAudioBuffers;
 use vst3_host::midi::{MidiChannel, MidiEvent};
 use vst3_host::plugin::{ControlLink, ProcessMode, TransportPosition};
-use vst3_host::window::PluginWindow;
 use vst3_host::{Plugin, Vst3Host};
 
 pub const MARK: &str = "{\"musico\":";
@@ -36,16 +36,17 @@ pub fn probe(path: &str) -> i32 {
     sys::leave(0)
 }
 
-struct Cfg { path: PathBuf, uid: String, name: String, state: PathBuf, keep: bool, sr: f64, offline: bool, parent: u32 }
+struct Cfg { path: PathBuf, uid: String, name: String, state: PathBuf, keep: bool, sr: f64, offline: bool, main: i64 }
 
 /// `musico --plugin <memory>`: the first line of input says which plugin, the next ones what to do.
 pub fn run(mem: &str) -> i32 {
     sys::quiet_errors();
     let (tx, rx) = mpsc::channel::<Value>();
-    std::thread::spawn(move || for l in std::io::stdin().lock().lines() { let Ok(l) = l else { break }; if let Ok(v) = serde_json::from_str(&l) && tx.send(v).is_err() { break; } });
+    let wake = sys::waker();
+    std::thread::spawn(move || { for l in std::io::stdin().lock().lines() { let Ok(l) = l else { break }; if let Ok(v) = serde_json::from_str(&l) && tx.send(v).is_err() { break; } wake(); } });
     let (Ok(shm), Ok(c)) = (Shm::open(mem), rx.recv()) else { return 2 };
     let s = |k: &str| c[k].as_str().unwrap_or("").to_string();
-    let cfg = Cfg { path: s("path").into(), uid: s("uid"), name: s("name"), state: s("state").into(), keep: c["keep"] != false, sr: c["sr"].as_f64().unwrap_or(48000.0), offline: c["offline"] == true, parent: c["parent"].as_u64().unwrap_or(0) as u32 };
+    let cfg = Cfg { path: s("path").into(), uid: s("uid"), name: s("name"), state: s("state").into(), keep: c["keep"] != false, sr: c["sr"].as_f64().unwrap_or(48000.0), offline: c["offline"] == true, main: c["main"].as_i64().unwrap_or(0) };
     match serve(&cfg, Arc::new(shm), &rx) { Ok(()) => sys::leave(0), Err(e) => { say(json!({"ev": "error", "text": e})); sys::leave(1) } }
 }
 
@@ -100,20 +101,21 @@ fn serve(cfg: &Cfg, shm: Arc<Shm>, rx: &mpsc::Receiver<Value>) -> Result<(), Str
     // a new setting reaches the part that makes the sound, and is saved, only with the next block
     let settle = || { flush.store(true, Release); let t = Instant::now(); while flush.load(Acquire) && t.elapsed() < Duration::from_millis(300) { std::thread::sleep(Duration::from_millis(1)); } };
 
-    let mut win: Option<PluginWindow> = None;
+    let mut win: Option<Frame> = None;
     let (mut look, mut serviced) = (Instant::now(), Instant::now());
     let mut every = Duration::from_secs(2);
     let mut changed = false;
     'main: loop {
-        sys::pump(Duration::from_millis(if win.is_some() { 8 } else { 25 }));
+        sys::pump(Duration::from_millis(if win.is_some() { 8 } else { 25 }), &mut win);
         loop {
             let c = match rx.try_recv() { Ok(c) => c, Err(mpsc::TryRecvError::Empty) => break, Err(_) => break 'main };
             match c["do"].as_str().unwrap_or("") {
                 "open" => if win.is_none() {
-                    let mut w = PluginWindow::with_link(plug.clone(), Some((link.clone(), name.clone())));
-                    match w.open() { Ok(()) => { win = Some(w); shm.head().awake.store(1, Relaxed); sys::front(cfg.parent, true); say(json!({"ev": "window", "open": true})); } Err(e) => say(json!({"ev": "note", "text": format!("Its window did not open: {e}")})) }
-                } else { sys::front(cfg.parent, true); },
-                "close" => if let Some(mut w) = win.take() { w.close(); settle(); closed(&shm, &mut kept, &link); },
+                    match Frame::open(&plug, &link, &name, cfg.main) { Ok(w) => { shm.head().awake.store(1, Relaxed); say(json!({"ev": "window", "open": true, "grow": w.can_size(&plug)})); win = Some(w); } Err(e) => { say(json!({"ev": "note", "text": format!("Its window did not open: {e}")})); say(json!({"ev": "window", "open": false})); } }
+                },
+                "place" => if let Some(w) = &mut win { w.place(Place::read(&c)); },
+                "size" => if let Some(w) = &mut win { w.resize(&plug, c["w"].as_i64().unwrap_or(0) as i32, c["h"].as_i64().unwrap_or(0) as i32); },
+                "close" => if let Some(w) = win.take() { w.close(); settle(); closed(&shm, &mut kept, &link); },
                 "save" => { settle(); let e = kept.save(&link).err(); say(json!({"ev": "saved", "text": e})); }
                 "rate" => if let Some(sr) = c["sr"].as_f64() {
                     let mut p = hold(&plug);
@@ -131,11 +133,13 @@ fn serve(cfg: &Cfg, shm: Arc<Shm>, rx: &mpsc::Receiver<Value>) -> Result<(), Str
             serviced = Instant::now();
             // only when the sound thread is not in there
             if let Ok(mut p) = plug.try_lock() { let _ = p.service_host_requests(); let _ = p.take_host_notifications(); let _ = p.take_output_midi(); let _ = p.take_parameter_edits(); let n = p.latency_samples(); if shm.head().late.swap(n, Relaxed) != n { say(json!({"ev": "late"})); } }
-            if win.is_some() { sys::front(cfg.parent, false); }
         }
-        if let Some(w) = &mut win {
-            let _ = w.service_platform_events();
-            if w.closed_by_user() { w.close(); win = None; settle(); closed(&shm, &mut kept, &link); }
+        for n in win.as_mut().map(Frame::tick).unwrap_or_default() {
+            match n {
+                News::Size(w, h, own) => say(json!({"ev": "size", "w": w, "h": h, "own": own})),
+                News::Key(k, on, again) => say(json!({"ev": "key", "k": k, "on": on, "again": again})),
+                News::Closed => if let Some(w) = win.take() { w.close(); settle(); closed(&shm, &mut kept, &link); },
+            }
         }
         if (win.is_some() || changed) && look.elapsed() > every {
             settle();
@@ -147,7 +151,7 @@ fn serve(cfg: &Cfg, shm: Arc<Shm>, rx: &mpsc::Receiver<Value>) -> Result<(), Str
             look = Instant::now();
         }
     }
-    if let Some(mut w) = win.take() { w.close(); }
+    if let Some(w) = win.take() { w.close(); }
     settle();
     let _ = kept.save(&link);
     quit.store(true, Relaxed);
@@ -251,12 +255,19 @@ mod sys {
         // SAFETY: raises the priority of this thread only.
         unsafe { let mut i = 0; let n: Vec<u16> = "Pro Audio\0".encode_utf16().collect(); if AvSetMmThreadCharacteristicsW(n.as_ptr(), &mut i).is_null() { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); } }
     }
-    pub fn pump(t: Duration) {
+    /// Wakes this thread's `pump` from another thread.
+    pub fn waker() -> impl Fn() + Send {
+        // SAFETY: only this thread's number.
+        let id = unsafe { GetCurrentThreadId() };
+        // SAFETY: an empty message, which wakes the loop and does nothing.
+        move || unsafe { PostThreadMessageW(id, WM_NULL, 0, 0); }
+    }
+    pub fn pump(t: Duration, win: &mut Option<Frame>) {
         // SAFETY: the usual message loop of the thread that made the windows.
         unsafe {
             MsgWaitForMultipleObjects(0, std::ptr::null(), 0, t.as_millis() as u32, QS_ALLINPUT);
             let mut m: MSG = std::mem::zeroed();
-            for _ in 0..200 { if PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 { break; } TranslateMessage(&m); DispatchMessageW(&m); }
+            for _ in 0..200 { if PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 { break; } if win.as_mut().is_some_and(|w| w.key(&m)) { continue; } TranslateMessage(&m); DispatchMessageW(&m); }
         }
     }
     /// Loads the program inside the plugin with its own folder searched first, and says in plain words why it can't be.
@@ -278,34 +289,6 @@ mod sys {
         };
         Err(format!("Windows could not load the plugin: {why}."))
     }
-    unsafe extern "system" fn ours(h: HWND, out: LPARAM) -> i32 {
-        let mut n = [0u16; 32];
-        // SAFETY: called by EnumThreadWindows below with a pointer to an HWND that is alive for the whole call.
-        unsafe {
-            let k = GetClassNameW(h, n.as_mut_ptr(), 32) as usize;
-            if String::from_utf16_lossy(&n[..k]) == "VST3PluginWindow" { *(out as *mut HWND) = h; return 0; }
-        }
-        1
-    }
-    /// Keeps the plugin's window above Musi-Co's, but not above other programs. It is not made a child of Musi-Co's
-    /// window: that would tie the two together, and a plugin that hangs would hang Musi-Co.
-    pub fn front(parent: u32, show: bool) {
-        // SAFETY: plain window calls on this thread's own window.
-        unsafe {
-            let mut h: HWND = std::ptr::null_mut();
-            EnumThreadWindows(GetCurrentThreadId(), Some(ours), &raw mut h as LPARAM);
-            if h.is_null() { return; }
-            if show { ShowWindow(h, SW_SHOWNORMAL); SetForegroundWindow(h); }
-            let f = GetForegroundWindow();
-            let mut pid = 0;
-            GetWindowThreadProcessId(f, &mut pid);
-            let mine = show || pid == parent || pid == GetCurrentProcessId();
-            let top = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
-            const STILL: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            if mine && !top { SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, STILL); }
-            if !mine && top { SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, STILL); if !f.is_null() { SetWindowPos(h, f, 0, 0, 0, 0, STILL); } }
-        }
-    }
 }
 #[cfg(not(windows))]
 mod sys {
@@ -316,7 +299,7 @@ mod sys {
         unsafe { libc::_exit(code) }
     }
     pub fn fast_thread() {}
-    pub fn pump(t: Duration) { std::thread::sleep(t); }
+    pub fn waker() -> impl Fn() + Send { || {} }
+    pub fn pump(t: Duration, _: &mut Option<Frame>) { std::thread::sleep(t); }
     pub fn preload(_: &Path) -> Result<(), String> { Ok(()) }
-    pub fn front(_: u32, _: bool) {}
 }

@@ -1,9 +1,11 @@
 //! VST3 plugins. Each one runs in a process of its own (this same program, started with `--plugin`), so a plugin that
 //! crashes or hangs goes silent and Musi-Co plays on.
 pub mod child;
+mod frame;
 mod shm;
 mod state;
 
+use eframe::egui::Key;
 use musico_core::model::Song;
 use musico_core::plug::{Note, Plug, Plugs, When};
 use musico_core::voice::BLOCK;
@@ -18,6 +20,19 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+/// The plugin's id, the key, down, repeating.
+type Keys = Arc<Mutex<Vec<(String, Key, bool, bool)>>>;
+/// The keys that work in Musi-Co also while a plugin is in use, by their place on the keyboard.
+fn key(scan: u32) -> Option<Key> {
+    use Key::*;
+    Some(match scan {
+        0x02..=0x0B => [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, Num0][scan as usize - 0x02],
+        0x10..=0x19 => [Q, W, E, R, T, Y, U, I, O, P][scan as usize - 0x10], 0x1E..=0x26 => [A, S, D, F, G, H, J, K, L][scan as usize - 0x1E],
+        0x2C..=0x35 => [Z, X, C, V, B, N, M, Comma, Period, Slash][scan as usize - 0x2C], 0x39 => Space,
+        0x3B..=0x44 => [F1, F2, F3, F4, F5, F6, F7, F8, F9, F10][scan as usize - 0x3B], 0x57 => F11,
+        _ => return None,
+    })
+}
 fn hold<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|p| p.into_inner()) }
 
 // ---- sound ----
@@ -98,11 +113,12 @@ impl Plugs for Table {
 // ---- the processes ----
 pub struct Param { pub id: u32, pub name: String, pub v: f64, pub def: f64, pub text: String, pub steps: i64 }
 #[derive(Default)]
-pub struct Status { pub ready: bool, pub error: Option<String>, pub note: Option<String>, pub window: bool, pub editor: bool, pub params: Vec<Param>, kept: bool, saves: u32 }
-struct Slot { state: PathBuf, name: String, tx: mpsc::Sender<String>, st: Arc<Mutex<Status>>, gone: Arc<AtomicBool>, link: Arc<Link>, pid: Arc<AtomicU32>, sr: f32 }
+pub struct Status { /// The size of its window in pixels, and whether the plugin asked for it just now.
+    pub size: Option<(i32, i32)>, pub fit: bool, pub grow: bool, pub ready: bool, pub error: Option<String>, pub note: Option<String>, pub window: bool, pub editor: bool, pub params: Vec<Param>, kept: bool, saves: u32 }
+struct Slot { state: PathBuf, name: String, tx: mpsc::Sender<String>, st: Arc<Mutex<Status>>, gone: Arc<AtomicBool>, link: Arc<Link>, pid: Arc<AtomicU32>, sr: f32, place: String, asked: bool }
 impl Slot { fn tell(&self, v: Value) { let _ = self.tx.send(v.to_string()); } }
 
-struct Job { id: String, found: Found, state: PathBuf, keep: bool, offline: bool, sr: f32, after: Option<Arc<AtomicBool>> }
+struct Job { id: String, found: Found, state: PathBuf, keep: bool, offline: bool, sr: f32, after: Option<Arc<AtomicBool>>, main: i64 }
 
 fn me() -> Command {
     let exe = std::env::current_exe().unwrap_or_else(|_| "musico".into());
@@ -123,14 +139,14 @@ fn wait_or_kill(c: &mut Child, t: Duration) {
     let _ = c.wait();
 }
 
-fn start(job: Job, table: Arc<Table>, wake: Wake) -> Result<Slot, String> {
+fn start(job: Job, table: Arc<Table>, wake: Wake, keys: Keys) -> Result<Slot, String> {
     static N: AtomicU32 = AtomicU32::new(0);
     let mem = format!("musico-{}-{}-{}", std::process::id(), N.fetch_add(1, Relaxed), musico_core::model::uid());
     let link = Arc::new(Link { shm: Shm::create(&mem).map_err(|e| format!("No memory to share with the plugin: {e}"))?, dead: AtomicBool::new(false) });
     let (tx, rx) = mpsc::channel::<String>();
     let st = Arc::new(Mutex::new(Status::default()));
     let (gone, pid) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
-    let slot = Slot { state: job.state.clone(), name: job.found.name.clone(), tx, st: st.clone(), gone: gone.clone(), link: link.clone(), pid: pid.clone(), sr: job.sr };
+    let slot = Slot { state: job.state.clone(), name: job.found.name.clone(), tx, st: st.clone(), gone: gone.clone(), link: link.clone(), pid: pid.clone(), sr: job.sr, place: String::new(), asked: false };
     std::thread::spawn(move || {
         // the one before it, on the same settings, finishes first
         if let Some(a) = &job.after { let t = Instant::now(); while !a.load(Acquire) && t.elapsed() < Duration::from_secs(6) { std::thread::sleep(Duration::from_millis(10)); } }
@@ -138,7 +154,7 @@ fn start(job: Job, table: Arc<Table>, wake: Wake) -> Result<Slot, String> {
         let mut c = match me().arg("--plugin").arg(&mem).spawn() { Ok(c) => c, Err(e) => { gone.store(true, Release); return fail(format!("The plugin's process did not start: {e}")); } };
         pid.store(c.id(), Relaxed);
         let (Some(mut to), Some(from)) = (c.stdin.take(), c.stdout.take()) else { return };
-        let cfg = json!({"path": job.found.path, "uid": job.found.uid, "name": job.found.name, "state": job.state, "keep": job.keep, "offline": job.offline, "sr": job.sr, "parent": std::process::id()});
+        let cfg = json!({"path": job.found.path, "uid": job.found.uid, "name": job.found.name, "state": job.state, "keep": job.keep, "offline": job.offline, "sr": job.sr, "main": job.main});
         let _ = writeln!(to, "{cfg}");
         let leaving = Arc::new(AtomicBool::new(false));
         let ear = {
@@ -155,7 +171,9 @@ fn start(job: Job, table: Arc<Table>, wake: Wake) -> Result<Slot, String> {
                         "late" => { table.rev.fetch_add(1, AcqRel); }
                         "error" => s.error = text(),
                         "note" => s.note = text(),
-                        "window" => s.window = v["open"] == true,
+                        "window" => { s.window = v["open"] == true; s.grow = v["grow"] == true; if !s.window { s.size = None; } }
+                        "size" => { s.size = Some((v["w"].as_i64().unwrap_or(1) as i32, v["h"].as_i64().unwrap_or(1) as i32)); s.fit |= v["own"] == true; }
+                        "key" => if let Some(k) = key(v["k"].as_u64().unwrap_or(0) as u32) { hold(&keys).push((id.clone(), k, v["on"] == true, v["again"] == true)); },
                         "state" => s.kept = true,
                         "saved" => { s.saves += 1; s.kept = true; if text().is_some() { s.note = text(); } }
                         "params" => s.params = v["list"].as_array().into_iter().flatten().map(|p| Param { id: p[0].as_u64().unwrap_or(0) as u32, name: p[1].as_str().unwrap_or("").into(), v: p[2].as_f64().unwrap_or(0.0), def: p[3].as_f64().unwrap_or(0.0), text: p[4].as_str().unwrap_or("").into(), steps: p[5].as_i64().unwrap_or(0) }).collect(),
@@ -167,7 +185,7 @@ fn start(job: Job, table: Arc<Table>, wake: Wake) -> Result<Slot, String> {
                 link.dead.store(true, Relaxed);
                 table.drop_link(&id, &link);
                 let mut s = hold(&st);
-                (s.ready, s.window) = (false, false);
+                (s.ready, s.window, s.size) = (false, false, None);
                 if s.error.is_none() && !leaving.load(Acquire) { s.error = Some("The plugin stopped working. The rest of the song plays on.".into()); }
                 drop(s);
                 wake();
@@ -283,7 +301,8 @@ impl Found {
 pub fn unkey(k: &str) -> Option<(&str, &str)> { k.strip_prefix("vst3:")?.split_once('|') }
 
 // ---- for the window ----
-pub struct Host { slots: HashMap<String, Slot>, leaving: HashMap<String, Arc<AtomicBool>>, pub table: Arc<Table>, pub scan: Arc<Mutex<Scan>>, cache: PathBuf, wake: Wake, missing: HashMap<String, u64> }
+pub struct Host { slots: HashMap<String, Slot>, leaving: HashMap<String, Arc<AtomicBool>>, pub table: Arc<Table>, pub scan: Arc<Mutex<Scan>>, cache: PathBuf, wake: Wake, missing: HashMap<String, u64>, keys: Keys, /// Musi-Co's own window.
+    pub main: i64 }
 
 /// What a channel or effect of a song needs.
 struct Need { id: String, path: String, name: String, state: PathBuf }
@@ -309,7 +328,7 @@ fn pick(list: &[Found], path: &str, name: &str) -> Option<Found> {
 
 impl Host {
     pub fn new(cache: PathBuf, extra: Vec<PathBuf>, wake: impl Fn() + Send + Sync + 'static) -> Host {
-        let h = Host { slots: HashMap::new(), leaving: HashMap::new(), table: Table::new(Duration::from_millis(4)), scan: Default::default(), cache, wake: Arc::new(wake), missing: HashMap::new() };
+        let h = Host { slots: HashMap::new(), leaving: HashMap::new(), table: Table::new(Duration::from_millis(4)), scan: Default::default(), cache, wake: Arc::new(wake), missing: HashMap::new(), keys: Default::default(), main: 0 };
         h.rescan(extra, false);
         h
     }
@@ -334,13 +353,13 @@ impl Host {
             if self.missing.get(&n.id) == Some(&rev) && rev > 0 { continue; }
             let f = pick(&hold(&self.scan).list, &n.path, &n.name);
             match f {
-                Some(found) => { self.missing.remove(&n.id); let after = self.leaving.remove(&n.id); self.launch(Job { after, id: n.id, found, state: n.state, keep: true, offline: false, sr }); }
+                Some(found) => { self.missing.remove(&n.id); let after = self.leaving.remove(&n.id); self.launch(Job { after, id: n.id, found, state: n.state, keep: true, offline: false, sr, main: self.main }); }
                 None => if !running { self.missing.insert(n.id, rev); },
             }
         }
         self.slots.iter().filter(|(_, x)| std::mem::take(&mut hold(&x.st).kept)).map(|(k, _)| k.clone()).collect()
     }
-    fn launch(&mut self, j: Job) { let id = j.id.clone(); if let Ok(s) = start(j, self.table.clone(), self.wake.clone()) { self.slots.insert(id, s); } }
+    fn launch(&mut self, j: Job) { let id = j.id.clone(); if let Ok(s) = start(j, self.table.clone(), self.wake.clone(), self.keys.clone()) { self.slots.insert(id, s); } }
     fn stop(&mut self, id: &str) {
         let Some(s) = self.slots.remove(id) else { return };
         self.table.put(id, None);
@@ -349,16 +368,31 @@ impl Host {
     }
     /// Once more, after it stopped or was missing.
     pub fn again(&mut self, id: &str) { self.stop(id); self.missing.remove(id); }
-    pub fn open(&self, id: &str) {
-        let Some(s) = self.slots.get(id) else { return };
+    /// Opens its window, which shows once it has a place.
+    pub fn open(&mut self, id: &str) { if let Some(s) = self.slots.get_mut(id) && !s.asked { s.asked = true; s.place.clear(); s.tell(json!({"do": "open"})); } }
+    pub fn close(&mut self, id: &str) { if let Some(s) = self.slots.get_mut(id) && std::mem::take(&mut s.asked) { s.tell(json!({"do": "close"})); } }
+    /// The plugins whose window was opened.
+    pub fn opened(&self) -> Vec<String> { self.slots.iter().filter(|x| x.1.asked).map(|x| x.0.clone()).collect() }
+    /// Where the window goes: `at`, `show`, `clip` and `cuts` of frame.rs.
+    pub fn place(&mut self, id: &str, mut v: Value) { if let Some(s) = self.slots.get_mut(id) { v["do"] = "place".into(); let t = v.to_string(); if t != s.place { let _ = s.tx.send(t.clone()); s.place = t; } } }
+    pub fn resize(&self, id: &str, w: i32, h: i32) { if let Some(s) = self.slots.get(id) { s.tell(json!({"do": "size", "w": w, "h": h})); } }
+    /// The plugin wants the size it has: once.
+    pub fn take_fit(&self, id: &str) -> bool { self.slots.get(id).is_some_and(|s| std::mem::take(&mut hold(&s.st).fit)) }
+    /// Keys pressed over a plugin that are meant for Musi-Co.
+    pub fn take_keys(&self) -> Vec<(String, Key, bool, bool)> { std::mem::take(&mut *hold(&self.keys)) }
+    /// Whether the window in use is one of a plugin's.
+    pub fn in_front(&self) -> bool {
         #[cfg(windows)]
-        // SAFETY: lets that process bring its window to the front, once.
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(s.pid.load(Relaxed)); }
+        // SAFETY: only asks which window is in use, and whose it is.
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            let mut pid = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+            pid != 0 && self.slots.values().any(|s| s.asked && s.pid.load(Relaxed) == pid)
+        }
         #[cfg(not(windows))]
-        let _ = &s.pid;
-        s.tell(json!({"do": "open"}));
+        { let _ = self.slots.values().any(|s| s.pid.load(Relaxed) == 0); false }
     }
-    pub fn close(&self, id: &str) { if let Some(s) = self.slots.get(id) { s.tell(json!({"do": "close"})); } }
     pub fn ask_params(&self, id: &str) { if let Some(s) = self.slots.get(id) { s.tell(json!({"do": "params"})); } }
     pub fn set_param(&self, id: &str, p: u32, v: f64) { if let Some(s) = self.slots.get(id) { s.tell(json!({"do": "set", "id": p, "v": v})); } }
     /// Saves and waits for it: before the song's files are copied somewhere.
@@ -373,7 +407,7 @@ impl Host {
     pub fn for_export(&self, s: &Song, folder: &Path, sr: f32) -> Export {
         let live: Vec<_> = self.slots.values().filter(|x| hold(&x.st).ready).map(|x| { let n = hold(&x.st).saves; x.tell(json!({"do": "save"})); (x.st.clone(), n) }).collect();
         let list = hold(&self.scan).list.clone();
-        Export { live, jobs: needs(s, folder).into_iter().map(|n| (pick(&list, &n.path, &n.name), n)).map(|(f, n)| { let name = n.name.clone(); (name, f.map(|found| Job { id: n.id, found, state: n.state, keep: false, offline: true, sr, after: None })) }).collect(), slots: vec![] }
+        Export { live, jobs: needs(s, folder).into_iter().map(|n| (pick(&list, &n.path, &n.name), n)).map(|(f, n)| { let name = n.name.clone(); (name, f.map(|found| Job { id: n.id, found, state: n.state, keep: false, offline: true, sr, after: None, main: 0 })) }).collect(), slots: vec![] }
     }
     /// At the end of the program: every plugin saves its settings and goes.
     pub fn finish(&mut self) {
@@ -398,7 +432,7 @@ impl Export {
         let table = Table::new(Duration::from_secs(30));
         let mut without = vec![];
         for (name, j) in self.jobs.drain(..) {
-            match j.map(|j| start(j, table.clone(), Arc::new(|| {}))) { Some(Ok(s)) => self.slots.push(s), _ => without.push(name) }
+            match j.map(|j| start(j, table.clone(), Arc::new(|| {}), Default::default())) { Some(Ok(s)) => self.slots.push(s), _ => without.push(name) }
         }
         let end = Instant::now() + Duration::from_secs(60);
         for s in &self.slots {
@@ -495,6 +529,129 @@ mod tests {
         drop(e);
         h.finish();
         assert!(h.leaving.values().all(|g| g.load(Acquire)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A plugin's window over a window of ours, with the real mouse and keyboard. MUSICO_TEST_EDITOR holds Odin2.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs Odin2 and a desktop"]
+    fn a_plugin_window_in_its_place() {
+        use windows_sys::Win32::Foundation::*;
+        use windows_sys::Win32::Graphics::Gdi::*;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        fn turn() { let mut m: MSG = unsafe { std::mem::zeroed() }; while unsafe { PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 { unsafe { DispatchMessageW(&m); } } }
+        fn rest(ms: u64) { let e = Instant::now() + Duration::from_millis(ms); while Instant::now() < e { turn(); std::thread::sleep(Duration::from_millis(5)); } }
+        fn mouse(flags: u32) { let mut i: INPUT = unsafe { std::mem::zeroed() }; i.r#type = INPUT_MOUSE; i.Anonymous.mi.dwFlags = flags; unsafe { SendInput(1, &i, size_of::<INPUT>() as i32); } rest(60); }
+        fn press(scan: u16, up: bool) { let mut i: INPUT = unsafe { std::mem::zeroed() }; i.r#type = INPUT_KEYBOARD; i.Anonymous.ki.wScan = scan; i.Anonymous.ki.dwFlags = KEYEVENTF_SCANCODE | if up { KEYEVENTF_KEYUP } else { 0 }; unsafe { SendInput(1, &i, size_of::<INPUT>() as i32); } rest(200); }
+        fn go(x: i32, y: i32) { unsafe { SetCursorPos(x, y); } rest(30); }
+        /// What the screen shows.
+        fn screen(name: &str) -> image::RgbaImage { unsafe {
+            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let (d, mut px) = (GetDC(std::ptr::null_mut()), vec![0u8; (w * h * 4) as usize]);
+            let (m, b) = (CreateCompatibleDC(d), CreateCompatibleBitmap(d, w, h));
+            SelectObject(m, b);
+            BitBlt(m, 0, 0, w, h, d, 0, 0, SRCCOPY | CAPTUREBLT);
+            let mut i: BITMAPINFO = std::mem::zeroed();
+            (i.bmiHeader.biSize, i.bmiHeader.biWidth, i.bmiHeader.biHeight, i.bmiHeader.biPlanes, i.bmiHeader.biBitCount) = (size_of::<BITMAPINFOHEADER>() as u32, w, -h, 1, 32);
+            GetDIBits(m, b, 0, h as u32, px.as_mut_ptr().cast(), &mut i, DIB_RGB_COLORS);
+            DeleteObject(b); DeleteDC(m); ReleaseDC(std::ptr::null_mut(), d);
+            for p in px.chunks_mut(4) { p.swap(0, 2); p[3] = 255; }
+            let p = image::RgbaImage::from_raw(w as u32, h as u32, px).unwrap();
+            if let Some(d) = std::env::var_os("MUSICO_TEST_PICTURES") { let _ = p.save(PathBuf::from(d).join(format!("{name}.png"))); }
+            p
+        } }
+
+        let at = PathBuf::from(std::env::var_os("MUSICO_TEST_EDITOR").expect("MUSICO_TEST_EDITOR"));
+        let dir = std::env::temp_dir().join(format!("musico-editor-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("states")).unwrap();
+        let name = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        // the white window that stands for Musi-Co
+        let main = unsafe { CreateWindowExW(0, name("STATIC").as_ptr(), name("Musi-Co test").as_ptr(), WS_POPUP | WS_VISIBLE | 0x106, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        assert!(!main.is_null());
+        unsafe { SetForegroundWindow(main); }
+        let mut h = Host::new(dir.join("plugins.json"), vec![at], || {});
+        h.main = main as i64;
+        until(90, "looking for plugins", || { turn(); !hold(&h.scan).running });
+        let f = hold(&h.scan).list.iter().find(|f| f.name.starts_with("Odin2")).expect("Odin2").clone();
+        let mut d = Song::starter("editor", 120.0);
+        d.channels.clear();
+        let id = d.add_channel("Odin2", NewChannel::Plugin(&f.path.to_string_lossy(), &f.name));
+        h.follow(&d, &dir, 48000.0);
+        until(60, "starting", || { turn(); h.status(&id, |s, _| { assert!(s.error.is_none(), "{:?}", s.error); s.ready }) == Some(true) });
+        h.open(&id);
+        until(20, "opening", || { turn(); h.status(&id, |s, _| s.size.is_some()) == Some(true) });
+        let (w, t) = h.status(&id, |s, _| s.size).flatten().unwrap();
+        println!("its window: {w} x {t}");
+        assert!(h.take_fit(&id));
+        let (x, y) = (40, 30);
+        let cut = [x + w / 2, y, x + w / 2 + 60, y + 40];
+        h.place(&id, json!({"at": [x, y], "show": true, "clip": [x, y, x + w, y + t], "cuts": [cut]}));
+        rest(1500);
+        let owner = |x: i32, y: i32| unsafe { let mut p = 0; GetWindowThreadProcessId(WindowFromPoint(POINT { x, y }), &mut p); p };
+        let its = h.slots[&id].pid.load(Relaxed);
+        let a = screen("1-open");
+        assert_eq!((owner(x + 5, y + 5), owner(x + w / 2 + 10, y + 10), owner(x - 5, y + 5)), (its, std::process::id(), std::process::id()));
+
+        // a knob turned with the mouse: the plugin's own settings change with it
+        let vals = |h: &Host| { hold(&h.slots[&id].st).params.clear(); h.ask_params(&id); until(5, "settings", || { turn(); h.status(&id, |s, _| !s.params.is_empty()) == Some(true) }); h.status(&id, |s, _| s.params.iter().map(|p| (p.name.clone(), p.v)).collect::<Vec<_>>()).unwrap() };
+        let before = vals(&h);
+        // the frequency of the filter, on the drawing of 1200 x 924
+        let (kx, ky) = (x + 228 * w / 1200, y + 372 * t / 924);
+        go(kx, ky);
+        mouse(MOUSEEVENTF_LEFTDOWN);
+        for i in 1..=15 { go(kx, ky + i * 8); }
+        mouse(MOUSEEVENTF_LEFTUP);
+        rest(500);
+        let after = vals(&h);
+        let turned: Vec<_> = before.iter().zip(&after).filter(|(a, b)| a != b).collect();
+        println!("turned: {turned:?}");
+        let b = screen("2-turned");
+        assert!(!turned.is_empty(), "the mouse did nothing");
+        assert!(a != b);
+        assert!(h.in_front());
+
+        // a key goes on to Musi-Co, also after its window was in use
+        press(0x31, false); press(0x31, true);
+        let k = h.take_keys();
+        assert!(matches!(&k[..], [(a, Key::N, true, false), .., (_, Key::N, false, _)] if *a == id), "{k:?}");
+
+        // a click on Musi-Co does not hide it
+        go(x - 20, y + 20);
+        mouse(MOUSEEVENTF_LEFTDOWN); mouse(MOUSEEVENTF_LEFTUP);
+        unsafe { SetForegroundWindow(main); }
+        rest(500);
+        assert_eq!(owner(x + 5, y + 5), its);
+        // it goes along when Musi-Co's window moves
+        unsafe { SetWindowPos(main, std::ptr::null_mut(), 25, 15, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); }
+        rest(300);
+        assert_eq!((owner(x + 5, y + 5), owner(x + 30, y + 20)), (std::process::id(), its));
+        screen("3-moved");
+        // and away and back with it
+        unsafe { ShowWindow(main, SW_MINIMIZE); }
+        rest(500);
+        assert_ne!(owner(x + 30, y + 20), its);
+        unsafe { ShowWindow(main, SW_RESTORE); SetForegroundWindow(main); }
+        rest(700);
+        assert_eq!(owner(x + 30, y + 20), its);
+        screen("4-back");
+        // all of it drawn anew: nothing may be missing before
+        unsafe { RedrawWindow(GetAncestor(WindowFromPoint(POINT { x: x + 30, y: y + 20 }), GA_ROOT), std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN); }
+        rest(500);
+        screen("5-redrawn");
+        h.close(&id);
+        until(10, "closing", || { turn(); h.status(&id, |s, _| !s.window) == Some(true) });
+        rest(200);
+        assert_ne!(owner(x + 30, y + 20), its);
+        h.open(&id);
+        until(20, "opening again", || { turn(); h.status(&id, |s, _| s.size.is_some()) == Some(true) });
+        h.place(&id, json!({"at": [x, y], "show": true, "clip": [x, y, x + w, y + t], "cuts": []}));
+        rest(1500);
+        assert_eq!(owner(x + 30, y + 20), its);
+        screen("6-again");
+        h.finish();
+        unsafe { DestroyWindow(main); }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

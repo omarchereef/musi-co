@@ -77,6 +77,10 @@ jobs:
         if: ${{ !cancelled() && steps.card.outcome == 'success' }}
         timeout-minutes: 3
         run: cargo test --release -p musico -- --ignored --nocapture asio_sound
+      - name: Send to other programs through the cable
+        if: ${{ !cancelled() && steps.card.outcome == 'success' }}
+        timeout-minutes: 3
+        run: cargo test --release -p musico -- --ignored --nocapture other_programs
       - name: Build
         run: cargo build --release -p musico
       # the plugins of DPF run on Windows too: load them, play them, save them, end one by force
@@ -99,6 +103,35 @@ jobs:
         shell: pwsh
         run: |
           cargo test --release -p musico -- --ignored --nocapture plugins_play
+      # a plugin's own window as a part of Musi-Co: it opens in its place, and the mouse and keyboard reach it
+      - name: A plugin with a window of its own
+        id: editor
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view -R TheWaveWarden/odin2 --json tagName,assets --jq ".tagName, .assets[].name"
+          gh release download -R TheWaveWarden/odin2 -p "*.exe" -p "*.zip" -D odin2
+          Get-ChildItem odin2 -Filter *.zip | Where-Object Name -Match "win" | ForEach-Object { Expand-Archive $_ odin2\all }
+          $setup = Get-ChildItem odin2 -Filter *.exe -Recurse | Select-Object -First 1
+          if ($setup) { Start-Process -Wait $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" }
+          $at = "$env:CommonProgramFiles\VST3"
+          if (!(Test-Path "$at\Odin2.vst3")) { $at = (Get-ChildItem odin2 -Recurse -Filter Odin2.vst3 | Select-Object -First 1).Directory.FullName }
+          if (!$at) { throw "no Odin2.vst3" }
+          "MUSICO_TEST_EDITOR=$at" | Out-File -Append $env:GITHUB_ENV
+          New-Item -ItemType Directory pictures | Out-Null
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue
+      - name: Use the window of a plugin
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          MUSICO_TEST_PICTURES: ${{ runner.temp }}\pictures
+        run: |
+          cargo test --release -p musico -- --ignored --nocapture a_plugin_window
       - name: Start it and take a picture
         continue-on-error: true
         timeout-minutes: 3
@@ -114,6 +147,10 @@ jobs:
           echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./target/release/musico.exe --mcp | tee mcp.txt | head -c 300
           grep -q write_notes mcp.txt
           cargo test --release -p musico -- --ignored a_real_recording
+      # what the Co-pilot would download to install ACE-Step is there, and is what Musi-Co expects
+      - name: ACE-Step can be fetched
+        timeout-minutes: 8
+        run: cargo test --release -p musico -- --ignored --nocapture ace_step_can_be_fetched
       # install it as a person would, start the installed program, take it off again; then over the older Musi-Co
       # and a test version, the way the older one updates itself
       - name: Installer
@@ -136,6 +173,9 @@ jobs:
           name: Musi-Co
           path: out/
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: window
-          path: ${{ runner.temp }}/window.png
+          path: |
+            ${{ runner.temp }}/window.png
+            ${{ runner.temp }}/pictures/

@@ -6,7 +6,7 @@ use eframe::egui::*;
 use musico_core::library::{self, COLOURS, ICONS, Listed};
 use musico_core::model::Song;
 use musico_core::store::Doc;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
@@ -14,10 +14,10 @@ use std::time::SystemTime;
 type Cover = (PathBuf, SystemTime);
 /// Making a song, or changing the look of one.
 struct Dialog { song: Option<Listed>, name: String, bpm: f64, colour: String, icon: String, fresh: bool }
-pub struct Projects { pub open: bool, fresh: bool, find: String, sort: u8, list: Vec<Listed>, dialog: Option<Dialog>, pics: HashMap<Cover, Option<TextureHandle>>, tx: Sender<(Cover, Option<ColorImage>)>, rx: Receiver<(Cover, Option<ColorImage>)> }
-impl Default for Projects { fn default() -> Self { let (tx, rx) = channel(); Projects { open: false, fresh: false, find: String::new(), sort: 0, list: vec![], dialog: None, pics: HashMap::new(), tx, rx } } }
+pub struct Projects { pub open: bool, fresh: bool, find: String, sort: u8, list: Vec<Listed>, /** the songs with a tick, and the last one ticked */ picked: HashSet<PathBuf>, last: Option<PathBuf>, dialog: Option<Dialog>, pics: HashMap<Cover, Option<TextureHandle>>, tx: Sender<(Cover, Option<ColorImage>)>, rx: Receiver<(Cover, Option<ColorImage>)> }
+impl Default for Projects { fn default() -> Self { let (tx, rx) = channel(); Projects { open: false, fresh: false, find: String::new(), sort: 0, list: vec![], picked: HashSet::new(), last: None, dialog: None, pics: HashMap::new(), tx, rx } } }
 
-enum Do { Open(Listed), Rename(Listed), Look(Listed), Pick(Listed), Bare(Listed), Set(Listed, Option<String>, Option<String>), Delete(Listed), New, File, Close }
+enum Do { Open(Listed), Rename(Listed), Look(Listed), Pick(Listed), Bare(Listed), Set(Listed, Option<String>, Option<String>), Delete(Listed), Pick1(PathBuf, bool), All, DeletePicked, New, File, Close }
 
 fn cap(s: &str) -> String { s[..1].to_uppercase() + &s[1..] }
 /// A picture cut to a square, small enough for the cards.
@@ -32,9 +32,13 @@ fn face(p: &Painter, r: Rect, colour: Color32, glyph: &str, pic: Option<TextureI
     icon(p, r.center(), r.width() * 0.32, &format!("lib:{glyph}"), Color32::from_white_alpha(240));
 }
 
-impl Projects { pub fn dialog(&self) -> bool { self.dialog.is_some() } }
+impl Projects {
+    pub fn dialog(&self) -> bool { self.dialog.is_some() }
+    /// Takes every tick away. False when there was none.
+    pub fn unpick(&mut self) -> bool { self.last = None; !std::mem::take(&mut self.picked).is_empty() }
+}
 impl App {
-    pub fn library(&mut self) { self.projects.list = library::list(&self.dirs); self.projects.open = true; self.projects.fresh = true; self.projects.find.clear(); }
+    pub fn library(&mut self) { self.projects.list = library::list(&self.dirs); self.projects.open = true; self.projects.fresh = true; self.projects.find.clear(); self.projects.unpick(); }
     pub fn new_project(&mut self) {
         if !self.projects.open { self.library(); }
         let n = self.projects.list.iter().filter(|l| !l.old).count();
@@ -49,6 +53,48 @@ impl App {
         None
     }
 
+    /// The songs on the screen, in their order there.
+    fn shown_songs(&self) -> Vec<Listed> {
+        let (here, q) = (&self.doc.folder, self.projects.find.trim().to_lowercase());
+        let mut list: Vec<Listed> = self.projects.list.iter().cloned().map(|mut l| { if l.folder == *here { l.name = self.doc.song().name.clone(); l.unsaved = self.doc.dirty(); } l }).filter(|l| q.is_empty() || l.name.to_lowercase().contains(&q)).collect();
+        match self.projects.sort { 1 => list.sort_by_key(|l| l.name.to_lowercase()), 2 => list.sort_by(|a, b| b.created.total_cmp(&a.created)), _ => list.sort_by_key(|l| l.folder != *here) }
+        list
+    }
+    /// Ticks every song on the screen but the open one, which can't be deleted.
+    pub fn pick_songs(&mut self) { let v = self.shown_songs(); let here = self.doc.folder.clone(); self.projects.picked.extend(v.into_iter().map(|l| l.folder).filter(|f| *f != here)); }
+    /// Ticks a song or takes its tick away; with `range`, everything from the last one ticked up to it is ticked.
+    fn pick_song(&mut self, f: PathBuf, range: bool) {
+        let v = self.shown_songs();
+        let at = |f: &PathBuf| v.iter().position(|l| l.folder == *f);
+        let from = self.projects.last.as_ref().filter(|_| range).and_then(at);
+        if let (Some(a), Some(b)) = (from, at(&f)) { let here = self.doc.folder.clone(); self.projects.picked.extend(v[a.min(b)..=a.max(b)].iter().map(|l| l.folder.clone()).filter(|f| *f != here)); }
+        else if !self.projects.picked.remove(&f) { self.projects.picked.insert(f.clone()); }
+        self.projects.last = Some(f);
+    }
+    pub fn delete_picked(&mut self) { let v = self.projects.list.iter().filter(|l| self.projects.picked.contains(&l.folder)).cloned().collect(); self.delete_songs(v); }
+    /// Asks first, and says which songs: a search may hide some of the ticked ones.
+    fn delete_songs(&mut self, v: Vec<Listed>) {
+        let v: Vec<Listed> = v.into_iter().filter(|l| l.folder != self.doc.folder).collect();
+        let Some(first) = v.first() else { return };
+        const NAMES: usize = 8;
+        let title = if v.len() == 1 { format!("Delete “{}”?", first.name) } else { format!("Delete {} songs?", v.len()) };
+        let mut text = String::new();
+        if v.len() > 1 {
+            for l in v.iter().take(NAMES) { text += &format!("•  {}\n", l.name); }
+            if v.len() > NAMES { text += &format!("and {} more\n", v.len() - NAMES); }
+            text += "\n";
+        }
+        text += if v.len() == 1 { "It goes to the “deleted” folder, where you can still find it." } else { "They go to the “deleted” folder, where you can still find them." };
+        match v.iter().filter(|l| l.old).count() { 0 => {} 1 if v.len() == 1 => text += " This is the original from the older Musi-Co.", n => text += &format!(" {n} of them {} from the older Musi-Co.", if n == 1 { "is an original" } else { "are originals" }) }
+        self.ask = Some(Ask::Sure(title, text, Box::new(move |a| {
+            let folders: Vec<PathBuf> = v.iter().map(|l| l.folder.clone()).collect();
+            let wrong = library::delete(&a.dirs, &folders);
+            let n = folders.len() - wrong.len().min(folders.len());
+            if n > 0 { a.say(format!("Deleted {n} song{}", if n == 1 { "" } else { "s" })); }
+            a.looked(if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n")) });
+        })));
+    }
+
     /// Covers everything under the top bar while it is open.
     pub fn projects_ui(&mut self, ws: Rect) {
         if !self.projects.open { return; }
@@ -58,8 +104,8 @@ impl App {
         let mut act = None;
         let here = self.doc.folder.clone();
         let q = self.projects.find.trim().to_lowercase();
-        let mut list: Vec<Listed> = self.projects.list.iter().cloned().map(|mut l| { if l.folder == here { l.name = self.doc.song().name.clone(); l.unsaved = self.doc.dirty(); } l }).filter(|l| q.is_empty() || l.name.to_lowercase().contains(&q)).collect();
-        match self.projects.sort { 1 => list.sort_by_key(|l| l.name.to_lowercase()), 2 => list.sort_by(|a, b| b.created.total_cmp(&a.created)), _ => list.sort_by_key(|l| l.folder != here) }
+        let list = self.shown_songs();
+        let picked = self.projects.picked.len();
         let all = self.projects.list.len();
         Area::new(Id::unique("projects")).order(Order::Foreground).fixed_pos(ws.min).constrain(false).movable(false).default_size(ws.size()).show(&ctx, |ui| {
             ui.set_clip_rect(ws);
@@ -71,8 +117,19 @@ impl App {
             for k in 0..=24 { let g = k as f32 / 24.0 * std::f32::consts::FRAC_PI_2; m.colored_vertex(ws.min + vec2(g.cos() * 900.0, g.sin() * 560.0), Color32::TRANSPARENT); if k > 0 { m.add_triangle(0, k, k + 1); } }
             ui.painter().add(m);
             let top = Rect::from_min_size(ws.min + vec2(26.0, 16.0), vec2(ws.width() - 52.0, 34.0));
-            let r = put(ui.painter(), top.left_center(), Align2::LEFT_CENTER, "Projects", head(20.0), t.text);
-            put(ui.painter(), pos2(r.right() + 12.0, top.center().y + 2.0), Align2::LEFT_CENTER, &format!("{all} song{}", if all == 1 { "" } else { "s" }), ui_font(12.0), t.muted);
+            if picked > 0 {
+                // the ticked songs, in place of the title
+                let r = put(ui.painter(), top.left_center(), Align2::LEFT_CENTER, &format!("{picked} selected"), head(16.0), t.text);
+                let mut x = r.right() + 12.0;
+                let mut left = |w: f32| { let r = Rect::from_min_size(pos2(x, top.top() + 2.0), vec2(w, 30.0)); x += w + 6.0; r };
+                let r = left(64.0);
+                if ui.put(r, Button::new(RichText::new("Delete").font(bold(12.5)).color(t.ink)).fill(t.accent).min_size(r.size())).clicked() { act = Some(Do::DeletePicked); }
+                if btn(ui, left(34.0), "pickall", "All", false).on_hover_text("Select every song shown here (Ctrl+A)").clicked() { act = Some(Do::All); }
+                if icon_btn(ui, left(30.0), "unpick", "close", false, "Clear the selection (Esc)").clicked() { self.projects.unpick(); }
+            } else {
+                let r = put(ui.painter(), top.left_center(), Align2::LEFT_CENTER, "Projects", head(20.0), t.text);
+                put(ui.painter(), pos2(r.right() + 12.0, top.center().y + 2.0), Align2::LEFT_CENTER, &format!("{all} song{}", if all == 1 { "" } else { "s" }), ui_font(12.0), t.muted);
+            }
             let mut x = top.right();
             let mut right = |w: f32| { x -= w; let r = Rect::from_min_size(pos2(x, top.top() + 2.0), vec2(w, 30.0)); x -= 8.0; r };
             let r = right(128.0);
@@ -85,7 +142,7 @@ impl App {
             let e = ui.put(f.shrink2(vec2(10.0, 5.0)), TextEdit::singleline(&mut self.projects.find).hint_text(RichText::new("Search songs…").color(t.dim)).frame(Frame::NONE).font(ui_font(13.0)));
             let typing = e.has_focus() || e.lost_focus();
             if std::mem::take(&mut self.projects.fresh) && self.projects.dialog.is_none() { e.request_focus(); }
-            if typing && self.projects.dialog.is_none() && self.ask.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) { if self.projects.find.is_empty() { act = Some(Do::Close); } else { self.projects.find.clear(); e.request_focus(); } }
+            if typing && self.projects.dialog.is_none() && self.ask.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) { if self.projects.unpick() { e.request_focus(); } else if self.projects.find.is_empty() { act = Some(Do::Close); } else { self.projects.find.clear(); e.request_focus(); } }
 
             let foot = Rect::from_min_max(pos2(top.left(), ws.bottom() - 46.0), pos2(top.right(), ws.bottom() - 12.0));
             let mut start = !self.set.flag("library_hidden");
@@ -109,12 +166,13 @@ impl App {
                     if !ui.is_rect_visible(r) { continue; }
                     let sq = Rect::from_min_size(r.min, Vec2::splat(w));
                     let cur = l.is_some_and(|l| l.folder == here);
+                    let on = l.is_some_and(|l| self.projects.picked.contains(&l.folder));
                     let back = if x.hovered() { t.panel3 } else { t.panel };
                     if cur { glow(ui.painter(), r, 12, alpha(t.accent, 0.7)); }
                     // the cover fills the card up to its edges; the words lie over its foot
                     let foot = |ui: &Ui| {
                         ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), sq.bottom() - 6.0), r.max), CornerRadius { nw: 0, ne: 0, sw: 12, se: 12 }, back);
-                        ui.painter().rect_stroke(r, 12, Stroke::new(if cur { 2.0 } else { 1.0 }, if cur { t.accent } else if x.hovered() { t.line2 } else { t.line }), StrokeKind::Inside);
+                        ui.painter().rect_stroke(r, 12, Stroke::new(if cur || on { 2.0 } else { 1.0 }, if cur || on { t.accent } else if x.hovered() { t.line2 } else { t.line }), StrokeKind::Inside);
                     };
                     let text = |a: &str, b: &str, dot: bool| {
                         put_in(ui.painter(), Rect::from_min_size(pos2(r.left() + 12.0, sq.bottom() + 5.0), vec2(w - if dot { 38.0 } else { 24.0 }, 20.0)), Align::Min, a, bold(13.0), t.text);
@@ -127,7 +185,7 @@ impl App {
                         ui.painter().extend(Shape::dashed_line(&[k.left_top(), k.right_top(), k.right_bottom(), k.left_bottom(), k.left_top()], Stroke::new(1.0, if x.hovered() { t.accent } else { t.dim }), 5.0, 4.0));
                         ui.painter().circle_filled(sq.center(), 27.0, alpha(t.accent, if x.hovered() { 0.4 } else { 0.2 }));
                         icon(ui.painter(), sq.center(), 24.0, "plus", t.accent);
-                        text("New project", "Start an empty song", false);
+                        text("New project", "Kick, snare, hi-hat and clap", false);
                         if x.clicked() { act = Some(Do::New); }
                         continue;
                     };
@@ -137,11 +195,20 @@ impl App {
                     text(&l.name, &format!("{} BPM · {} channel{} · {}", (l.bpm * 100.0).round() / 100.0, l.channels, if l.channels == 1 { "" } else { "s" }, ago(l.modified)), l.unsaved);
                     if cur || l.old {
                         let g = line(ui.painter(), if cur { "Open now" } else { "older Musi-Co" }, bold(10.0), Color32::WHITE, w);
-                        let b = Rect::from_min_size(sq.min + vec2(7.0, 7.0), g.size() + vec2(14.0, 7.0));
+                        let b = Rect::from_min_size(sq.min + vec2(if cur { 7.0 } else { 36.0 }, 7.0), g.size() + vec2(14.0, 7.0));
                         ui.painter().rect_filled(b, 6, Color32::from_black_alpha(165));
                         ui.painter().galley(b.min + vec2(7.0, 3.5), g, Color32::WHITE);
                     }
-                    if x.clicked() { act = Some(Do::Open((*l).clone())); }
+                    // while songs are being ticked, a click anywhere on a card ticks it too
+                    let m = ui.input(|i| i.modifiers);
+                    if x.clicked() { act = Some(if !cur && (picked > 0 || m.command || m.shift) { Do::Pick1(l.folder.clone(), m.shift) } else { Do::Open((*l).clone()) }); }
+                    if !cur {
+                        let b = Rect::from_min_size(sq.min + vec2(7.0, 7.0), Vec2::splat(23.0));
+                        let k = ui.interact(b.expand(4.0), ui.scope_id().with(("pick", &l.folder)), Sense::click()).on_hover_text("Select, to delete several songs at once. Shift+click selects all in between.");
+                        ui.painter().rect(b, 6, if on { t.accent } else { Color32::from_black_alpha(if x.contains_pointer() { 165 } else { 110 }) }, Stroke::new(1.5, if on { t.accent } else { Color32::from_white_alpha(if x.contains_pointer() { 235 } else { 150 }) }), StrokeKind::Inside);
+                        if on { let c = b.center(); ui.painter().line(vec![c + vec2(-5.0, 0.5), c + vec2(-1.5, 4.0), c + vec2(5.5, -4.0)], Stroke::new(2.2, t.ink)); }
+                        if k.clicked() { act = Some(Do::Pick1(l.folder.clone(), m.shift)); }
+                    }
                     x.context_menu(|ui| card_menu(ui, l, cur, &mut act));
                     if (x.hovered() || x.contains_pointer()) && !l.old {
                         let m = icon_btn(ui, Rect::from_min_size(pos2(sq.right() - 33.0, sq.top() + 6.0), vec2(27.0, 23.0)), ("more", &l.folder), "more", false, "Rename, cover, icon, colour");
@@ -164,16 +231,15 @@ impl App {
             Do::Set(l, c, i) => done = library::set_look(&l.folder, c.as_deref(), i.as_deref()),
             Do::Bare(l) => done = library::remove_cover(&l.folder),
             Do::Pick(l) => self.pick_cover(&l),
-            Do::Delete(l) => self.ask = Some(Ask::Sure(format!("Delete “{}”?", l.name), "It goes to the “deleted” folder, where you can still find it.".into(), Box::new(move |a| {
-                let to = a.dirs.own.join("deleted");
-                let r = std::fs::create_dir_all(&to).and_then(|()| std::fs::rename(&l.folder, to.join(l.folder.file_name().unwrap_or_default())));
-                a.looked(r.map_err(|e| e.to_string()));
-            }))),
+            Do::Delete(l) => return self.delete_songs(vec![l]),
+            Do::DeletePicked => return self.delete_picked(),
+            Do::Pick1(f, range) => return self.pick_song(f, range),
+            Do::All => return self.pick_songs(),
         }
         self.looked(done);
     }
     /// Reads the songs again after one of them changed.
-    fn looked(&mut self, r: Result<(), String>) { if let Err(e) = r { self.fail(e); } if self.projects.open { self.projects.list = library::list(&self.dirs); } }
+    fn looked(&mut self, r: Result<(), String>) { if let Err(e) = r { self.fail(e); } if self.projects.open { self.projects.list = library::list(&self.dirs); let p = &mut self.projects; p.picked.retain(|f| p.list.iter().any(|l| l.folder == *f)); } }
     /// The open song is renamed like any other change to it, so it can be undone.
     fn name_project(&mut self, l: &Listed, name: &str) -> Result<(), String> {
         if l.folder != self.doc.folder { return library::rename(&l.folder, name); }
@@ -258,7 +324,7 @@ impl App {
             }
             (Some(true), None) => self.leave(move |a| {
                 let n = d.name.trim();
-                let s = Song::new(if n.is_empty() { "Untitled" } else { n }, d.bpm);
+                let s = Song::with_drums(if n.is_empty() { "Untitled" } else { n }, d.bpm);
                 let made = Doc::create(&a.dirs, s);
                 if let Ok(m) = &made && let Err(e) = library::set_look(&m.folder, Some(&d.colour), Some(&d.icon)) { a.fail(e); }
                 a.take(made);
@@ -271,8 +337,8 @@ fn card_menu(ui: &mut Ui, l: &Listed, cur: bool, act: &mut Option<Do>) {
     crate::menus::header(ui, &l.name);
     let l = || l.clone();
     if ui.button(if cur { "Back to this song" } else { "Open" }).clicked() { *act = Some(Do::Open(l())); }
-    // the songs of the older Musi-Co are only read
-    if l().old { return; }
+    // the songs of the older Musi-Co are never changed, only deleted when the person asks
+    if l().old { ui.separator(); if ui.button("Delete…").clicked() { *act = Some(Do::Delete(l())); } return; }
     if ui.button("Rename…").clicked() { *act = Some(Do::Rename(l())); }
     if ui.button("Edit look…").clicked() { *act = Some(Do::Look(l())); }
     ui.separator();

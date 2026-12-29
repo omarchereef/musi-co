@@ -1,6 +1,6 @@
 ; Installer of Musi-Co, for this Windows user only, without administrator rights. It takes the place of the older Musi-Co
 ; (0.7 and before, in Python and JavaScript) and of the test versions "Musi-Co Rust". Songs and settings are never touched.
-; Build: makensis -DVERSION=0.8.0 -DEXE=path\musico.exe -DOUT=path\setup.exe musico.nsi
+; Build: makensis -DVERSION=0.9.0 -DEXE=path\musico.exe -DOUT=path\setup.exe musico.nsi
 Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"

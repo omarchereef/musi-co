@@ -170,7 +170,7 @@ pub fn analyze(d: &Song, bank: &Bank, plugs: Option<Arc<dyn crate::plug::Plugs>>
 pub fn apply(d: &mut Song, acts: &[Act]) {
     for a in acts {
         match a {
-            Act::Add { track, kind, params } => if let Some(m) = d.mixer.get_mut(*track).filter(|m| m.fx.len() < 10) { m.fx.push(Fx { params: params.clone(), ..Fx::new(kind) }); },
+            Act::Add { track, kind, params } => if let Some(m) = d.mixer.get_mut(*track).filter(|m| m.fx.len() < crate::model::SLOTS) { m.fx.push(Fx { params: params.clone(), ..Fx::new(kind) }); },
             Act::Gain { track, db } => if let Some(m) = d.mixer.get_mut(*track) { m.vol_db = ((m.vol_db + db) * 10.0).round() / 10.0; },
         }
     }

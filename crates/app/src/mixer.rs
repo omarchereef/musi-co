@@ -1,14 +1,17 @@
 //! The mixer: a strip for every track, and the effects of the one chosen.
 use crate::app::{App, Ask, Drag};
 use crate::look::*;
-use crate::top::fx_menu;
+use crate::top::{fx_menu, fx_stars};
 use crate::widgets::*;
 use crate::windows::Win;
 use eframe::egui::*;
 use musico_core::defs::defs;
 use musico_core::model::*;
 
-const SLOTS: usize = 10;
+/// Rows always in sight; more come with “+”, up to `SLOTS`.
+const ROWS: usize = 10;
+/// What a click on an empty slot offers until the user picks other ones.
+const LIKED: [&str; 7] = ["eq", "pressure", "sweet", "reverb", "delay", "limiter", "rider"];
 
 impl App {
     pub fn mixer_ui(&mut self, ui: &mut Ui, body: Rect) {
@@ -42,7 +45,7 @@ impl App {
         put_in(p, Rect::from_min_size(r.min + vec2(4.0, 22.0), vec2(r.width() - 8.0, 15.0)), Align::Center, &m.name, ui_font(10.5), t.text);
         if x.clicked() { self.ins = i; self.monitor(); }
         if x.double_clicked() { self.ask = Some(Ask::Name("Rename the mixer track".into(), m.name.clone(), Box::new(move |a, s| a.edit(|d| if let Some(m) = d.mixer.get_mut(i) { m.name = s; })))); }
-        if let Some(d) = x.dnd_release_payload::<Drag>() && let Drag::Fx(k) = &*d { self.add_fx(i, k); }
+        if let Some(d) = x.dnd_release_payload::<Drag>() { let n = m.fx.len(); match &*d { Drag::Fx(k) => self.add_fx(i, k), Drag::Slot(a, b) if *a != i => self.move_fx((*a, *b), (i, n)), _ => {} } }
         x.context_menu(|ui| { self.ins = i; self.strip_menu(ui, i); });
         let p = ui.painter();
         if let Some(c) = m.extra.get("color").and_then(serde_json::Value::as_str) { p.rect_filled(Rect::from_min_size(r.min + vec2(7.0, 1.0), vec2(r.width() - 14.0, 3.0)), 1, hex(c)); }
@@ -98,25 +101,45 @@ impl App {
         let list = Rect::from_min_max(pos2(r.left() + 5.0, y), r.max - vec2(3.0, 4.0));
         let mut c = ui.new_child(UiBuilder::new().max_rect(list).id_salt("slots"));
         c.spacing_mut().item_spacing.y = 2.0;
-        ScrollArea::vertical().auto_shrink(false).show(&mut c, |ui| for k in 0..SLOTS.max(m.fx.len()) {
+        let mem = Id::unique(("slots", i));
+        let more = ui.data(|d| d.get_temp::<usize>(mem)).unwrap_or(0);
+        let rows = (ROWS + more).max(m.fx.len()).min(SLOTS.max(m.fx.len()));
+        ScrollArea::vertical().auto_shrink(false).show(&mut c, |ui| { for k in 0..rows {
             let (b, _) = ui.allocate_exact_size(vec2(list.width() - 12.0, 26.0), Sense::hover());
             self.slot(ui, i, k, m.fx.get(k), b, m.fx.len());
+        }
+            if rows < SLOTS {
+                let (b, _) = ui.allocate_exact_size(vec2(list.width() - 12.0, 22.0), Sense::hover());
+                if btn(ui, Rect::from_min_max(b.min + vec2(17.0, 0.0), b.max), "moreslots", "+", false).on_hover_text(format!("Another slot, up to {SLOTS}. Shift + click adds five")).clicked() { let by = if ui.input(|i| i.modifiers.shift) { 5 } else { 1 }; ui.data_mut(|d| d.insert_temp(mem, rows - ROWS + by)); }
+            }
         });
     }
 
     fn slot(&mut self, ui: &mut Ui, i: usize, k: usize, f: Option<&Fx>, b: Rect, n: usize) {
         let t = th();
-        let x = ui.interact(b, ui.scope_id().with(("slot", k)), Sense::click());
-        if let Some(d) = x.dnd_release_payload::<Drag>() && let Drag::Fx(kind) = &*d { self.add_fx(i, kind); }
+        let x = ui.interact(b, ui.scope_id().with(("slot", k)), if f.is_some() { Sense::click_and_drag() } else { Sense::click() });
+        if let Some(d) = x.dnd_release_payload::<Drag>() { match &*d { Drag::Fx(kind) => self.add_fx(i, kind), Drag::Slot(a, b) => self.move_fx((*a, *b), (i, k)), _ => {} } }
+        if let Some(d) = x.dnd_hover_payload::<Drag>() && let Drag::Slot(a, from) = &*d && (*a, *from) != (i, k) { let below = *a == i && *from < k; ui.painter().hline(b.left() + 17.0..=b.right(), if below { b.bottom() + 1.0 } else { b.top() - 1.0 }, Stroke::new(2.5, t.accent)); }
         put(ui.painter(), pos2(b.left() + 8.0, b.center().y), Align2::CENTER_CENTER, &(k + 1).to_string(), mono(9.0), t.dim);
         let Some(f) = f else {
             sunken(ui.painter(), Rect::from_min_max(b.min + vec2(17.0, 0.0), b.max), 5);
             put(ui.painter(), pos2(b.left() + 27.0, b.center().y), Align2::LEFT_CENTER, "Add an effect", ui_font(11.5), if x.hovered() { t.text } else { t.dim });
+            // a click offers the favourites, Alt + click everything
+            let mem = x.id.with("all");
+            if x.clicked() { let all = ui.input(|i| i.modifiers.alt); ui.data_mut(|d| d.insert_temp(mem, all)); }
+            let all = ui.data(|d| d.get_temp::<bool>(mem)).unwrap_or(false);
             let mut kind = None;
+            let mut liked: Vec<String> = self.set.v.get("fx_favorites").and_then(serde_json::Value::as_array).map_or_else(|| LIKED.map(String::from).to_vec(), |v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect());
+            let before = liked.clone();
             Popup::menu(&x).show(|ui| {
                 ui.menu_button("Ready chains", |ui| for (name, v) in &defs().chains { if ui.button(name).clicked() { self.chain(i, v); } });
-                kind = fx_menu(ui, &self.plugins(false));
+                let plugins = self.plugins(false);
+                if all { kind = fx_stars(ui, &plugins, &mut liked); return; }
+                ui.menu_button("All effects", |ui| kind = fx_stars(ui, &plugins, &mut liked)).response.on_hover_text("Alt + click on a slot opens this list at once. Its stars choose what is below");
+                ui.separator();
+                for k in &before { let Some(name) = crate::vst::unkey(k).map(|x| x.0.to_string()).or_else(|| Some(musico_core::defs::effect(k)?.label.clone())) else { continue }; if ui.button(name).clicked() { kind = Some(k.clone()); ui.close(); } }
             });
+            if liked != before { self.set.set("fx_favorites", liked); }
             if let Some(kd) = kind { self.add_fx(i, &kd); }
             return;
         };
@@ -127,6 +150,13 @@ impl App {
         put_in(ui.painter(), Rect::from_min_max(pos2(box_.left() + 24.0, b.top()), pos2(box_.right() - 50.0, b.bottom())), Align::Min, f.label(), ui_font(12.0), if f.enabled { t.text } else { t.dim });
         if let Some(v) = knob(ui, Rect::from_center_size(pos2(box_.right() - 34.0, b.center().y), Vec2::splat(19.0)), ("fxmix", &id), f64::from(f.mix), &Range::new(0.0, 1.0, 1.0), "Mix", t.accent) { self.edit(|d| d.mixer[i].fx[k].mix = v as f32); }
         if x.clicked() { self.wins.open(&self.ctx.clone(), Win::Fx(id.clone())); }
+        x.dnd_set_drag_payload(Drag::Slot(i, k));
+        // Shift + wheel moves it up or down
+        if x.contains_pointer() {
+            let by: f32 = ui.input(|i| i.events.iter().map(|e| match e { Event::MouseWheel { delta, modifiers, .. } if modifiers.shift => delta.x + delta.y, _ => 0.0 }).sum());
+            let to = if by > 0.0 { k.checked_sub(1) } else if by < 0.0 && k + 1 < n { Some(k + 1) } else { None };
+            if let Some(to) = to { self.edit(|d| d.mixer[i].fx.swap(k, to)); }
+        }
         let more = |a: &mut App, ui: &mut Ui| {
             crate::menus::header(ui, f.label());
             if ui.button("Open").clicked() { a.wins.open(&a.ctx.clone(), Win::Fx(id.clone())); }
@@ -142,6 +172,20 @@ impl App {
         ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)], if m.hovered() { t.text } else { t.muted }, Stroke::NONE));
         Popup::menu(&m).show(|ui| more(self, ui));
         x.context_menu(|ui| more(self, ui));
+    }
+
+    /// Puts an effect in another place, on the same track or on another one. With Ctrl it stays, and a copy goes there.
+    fn move_fx(&mut self, from: (usize, usize), to: (usize, usize)) {
+        let copy = self.ctx.input(|i| i.modifiers.command);
+        let ok = self.edit(|d| {
+            if from.0 != to.0 && d.mixer[to.0].fx.len() >= SLOTS || copy && d.mixer[to.0].fx.len() >= SLOTS { return false; }
+            let Some(mut f) = d.mixer.get(from.0).and_then(|m| m.fx.get(from.1)).cloned() else { return true };
+            if copy { f.id = uid(); } else { d.mixer[from.0].fx.remove(from.1); }
+            let v = &mut d.mixer[to.0].fx;
+            v.insert(to.1.min(v.len()), f);
+            true
+        });
+        if !ok { self.fail(format!("This mixer track already has {SLOTS} effects.")); }
     }
 
     pub fn chain(&mut self, i: usize, v: &serde_json::Value) {

@@ -1,4 +1,4 @@
-//! Music and voices made by online services, with the user's own key. A key stays in this computer's settings and goes
+//! Music made on this computer (see ace.rs), and music and voices made by online services, with the user's own key. A key stays in this computer's settings and goes
 //! only to its service. What the services give for free changes; the notes say what they listed in December 2026.
 use crate::app::App;
 use crate::look::*;
@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 type Models = &'static [(&'static str, &'static str)];
 struct Service { id: &'static str, name: &'static str, music: Models, voice: Models, voices: &'static [&'static str], note: [&'static str; 2], free: &'static str, page: &'static str }
-const SERVICES: [Service; 5] = [
+const SERVICES: [Service; 6] = [
+    Service { id: "local", name: "This computer", page: "", voice: &[], voices: &[], note: ["ACE-Step, free, offline", ""], music: &[("acestep-v15-turbo", "ACE-Step 1.5 Turbo")],
+        free: "ACE-Step 1.5 makes the music on your own graphics card: no key, no limit, and nothing leaves this computer." },
     Service { id: "openrouter", name: "OpenRouter", page: "https://openrouter.ai/settings/keys", voice: &[], voices: &[], note: ["free model, no card", ""],
         music: &[("google/lyria-3-pro-preview:free", "Lyria 3 Pro (free)"), ("google/lyria-3-pro-preview", "Lyria 3 Pro (paid, about $0.08 a song)"), ("google/lyria-3-clip-preview", "Lyria 3 Clip, 30 s (paid)")],
         free: "Google's Lyria 3 Pro through OpenRouter's free model. A free account without a card works: 20 songs a minute and 50 a day. Free models can be busy, or be withdrawn." },
@@ -42,14 +44,14 @@ const LIMIT: Duration = Duration::from_secs(900);
 #[derive(Clone, Default)]
 struct Ask { voice: bool, model: String, about: String, lyrics: String, sung: bool, secs: f64, bpm: f64, key: String, lang: String, who: String, style: String }
 enum Msg { Done(Result<(PathBuf, f64), String>), Flora(String) }
-struct Job { rx: mpsc::Receiver<Msg>, now: Arc<Mutex<String>>, stop: Arc<AtomicBool>, since: Instant, folder: PathBuf, title: String }
+struct Job { local: bool, rx: mpsc::Receiver<Msg>, now: Arc<Mutex<String>>, stop: Arc<AtomicBool>, since: Instant, folder: PathBuf, title: String }
 pub struct Cloud { ask: Ask, at: [usize; 2], models: [usize; 2], key: String, job: Option<Job>, trouble: String }
 impl Default for Cloud {
     fn default() -> Cloud { Cloud { ask: Ask { about: "Dark trap beat, oud melody, heavy 808, room for vocals".into(), secs: 60.0, lang: "en".into(), ..Default::default() }, at: [0, 2], models: [0; 2], key: String::new(), job: None, trouble: String::new() } }
 }
 
 /// The thread that talks to a service.
-struct Work { name: &'static str, key: String, ask: Ask, flora: String, now: Arc<Mutex<String>>, stop: Arc<AtomicBool>, tx: mpsc::Sender<Msg>, ctx: Context }
+struct Work { name: &'static str, key: String, ace: Arc<crate::ace::Engine>, mode: String, ask: Ask, flora: String, now: Arc<Mutex<String>>, stop: Arc<AtomicBool>, tx: mpsc::Sender<Msg>, ctx: Context }
 type R<T> = Result<T, String>;
 
 /// A service's refusal in one plain sentence. Its own links are never shown.
@@ -129,6 +131,7 @@ impl Work {
         let bearer = format!("Bearer {}", self.key);
         const JSON: &str = "application/json";
         match id {
+            "local" => self.ace.make(&crate::ace::Wish { about: &a.about, lyrics: if a.sung { &a.lyrics } else { "" }, secs: a.secs, bpm: a.bpm, key: &a.key, lang: &a.lang }, &self.mode, &self.stop, &|s| self.say(s)),
             "openrouter" => {
                 let body = json!({"model": a.model, "modalities": ["audio", "text"], "stream": true, "messages": [{"role": "user", "content": words(a)}]}).to_string();
                 let r = self.ask("https://openrouter.ai/api/v1/chat/completions", &[("Authorization", &bearer)], Some((JSON, &body)))?;
@@ -243,6 +246,7 @@ impl Work {
 }
 
 impl App {
+    pub fn making(&self) -> bool { self.cloud.job.is_some() }
     pub fn open_cloud(&mut self) { self.open_copilot(0); }
     fn cloud_go(&mut self, s: &'static Service) {
         let mut ask = self.cloud.ask.clone();
@@ -256,8 +260,8 @@ impl App {
         let (now, stop) = (Arc::new(Mutex::new(format!("Waiting for {}", s.name))), Arc::new(AtomicBool::new(false)));
         let folder = self.doc.folder.clone();
         let title = format!("{} {}", if ask.voice { "Voice" } else { "AI" }, ask.about.trim().chars().take(20).collect::<String>().trim());
-        self.cloud.job = Some(Job { rx, now: now.clone(), stop: stop.clone(), since: Instant::now(), folder: folder.clone(), title });
-        let w = Work { name: s.name, key: self.set.get(&format!("key_{}", s.id)).into(), ask, flora: self.set.get("flora_ids").into(), now, stop, tx: tx.clone(), ctx: self.ctx.clone() };
+        self.cloud.job = Some(Job { local: s.id == "local", rx, now: now.clone(), stop: stop.clone(), since: Instant::now(), folder: folder.clone(), title });
+        let w = Work { name: s.name, ace: self.ace.clone(), mode: self.ace_mode(), key: self.set.get(&format!("key_{}", s.id)).into(), ask, flora: self.set.get("flora_ids").into(), now, stop, tx: tx.clone(), ctx: self.ctx.clone() };
         std::thread::spawn(move || {
             let r = w.make(s.id).and_then(|b| {
                 w.say("Adding it to the song")?;
@@ -277,7 +281,7 @@ impl App {
             Msg::Done(r) => {
                 let Some(j) = self.cloud.job.take() else { return };
                 match r {
-                    Err(e) => if !j.stop.load(Ordering::Relaxed) { self.fail(e.clone()); self.cloud.trouble = e; },
+                    Err(e) => if !j.stop.load(Ordering::Relaxed) { self.fail(e.lines().next().unwrap_or_default()); self.cloud.trouble = e; },
                     Ok((f, _)) if j.folder != self.doc.folder => self.say(format!("What you made is ready, but another song is open now. It is in {}", f.display())),
                     Ok((f, secs)) => {
                         let src = format!("media:{}", f.file_name().unwrap_or_default().to_string_lossy());
@@ -307,16 +311,19 @@ impl App {
                 ComboBox::from_id_salt("service").selected_text(name(s)).width(240.0).show_ui(ui, |ui| for (i, x) in list.iter().enumerate() { if ui.selectable_label(x.id == s.id, name(x)).clicked() { k.at[kind] = i; k.models[kind] = 0; k.key.clear(); k.trouble.clear(); k.ask.who.clear(); } });
             });
             ui.label(small(s.free, t.muted));
-            let slot = format!("key_{}", s.id);
-            let has = !self.set.get(&slot).is_empty();
-            ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut k.key).password(true).desired_width(230.0).hint_text(if has { "Your key is saved" } else { "Paste your key" }));
-                if ui.add_enabled(!k.key.trim().is_empty(), Button::new("Save")).clicked() { self.set.set(&slot, k.key.trim()); k.key.clear(); if s.id == "flora" { self.set.set("flora_ids", ""); } }
-                if has && ui.button("Remove").clicked() { self.set.set(&slot, ""); }
-                ui.hyperlink_to("Get a key", s.page);
-            });
-            ui.label(small(&format!("The key stays on this computer and goes only to {}.", s.name), t.dim));
-            if !has { return; }
+            if s.id == "local" { if !self.ace_ui(ui) { return; } } else {
+                let slot = format!("key_{}", s.id);
+                let has = !self.set.get(&slot).is_empty();
+                ui.horizontal(|ui| {
+                    ui.add(TextEdit::singleline(&mut k.key).password(true).desired_width(230.0).hint_text(if has { "Your key is saved" } else { "Paste your key" }));
+                    if ui.add_enabled(!k.key.trim().is_empty(), Button::new("Save")).clicked() { self.set.set(&slot, k.key.trim()); k.key.clear(); if s.id == "flora" { self.set.set("flora_ids", ""); } }
+                    if has && ui.button("Remove").clicked() { self.set.set(&slot, ""); }
+                    ui.hyperlink_to("Get a key", s.page);
+                });
+                ui.label(small(&format!("The key stays on this computer and goes only to {}.", s.name), t.dim));
+                if !has { return; }
+            }
+            let k = &mut self.cloud;
             ui.separator();
             let a = &mut k.ask;
             let models = if kind == 1 { s.voice } else { s.music };
@@ -339,7 +346,7 @@ impl App {
                     ui.end_row();
                     if s.id == "gemini" { ui.label("How to say it"); ui.add(TextEdit::singleline(&mut a.style).desired_width(260.0).hint_text("cheerfully, like a radio host")); ui.end_row(); }
                 } else {
-                    ui.label("Length"); ui.add(DragValue::new(&mut a.secs).range(10.0..=300.0).suffix(" s")); ui.end_row();
+                    ui.label("Length"); ui.add(DragValue::new(&mut a.secs).range(10.0..=if s.id == "local" { 600.0 } else { 300.0 }).suffix(" s")); ui.end_row();
                     ui.label("Key"); ui.add(TextEdit::singleline(&mut a.key).desired_width(120.0).hint_text("A minor")); ui.end_row();
                 }
                 if a.voice || a.sung {
@@ -355,9 +362,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(format!("{} · {} s", j.now.lock().unwrap_or_else(|p| p.into_inner()), j.since.elapsed().as_secs()));
-                    if ui.add_enabled(!j.stop.load(Ordering::Relaxed), Button::new("Stop")).on_hover_text("The service may still finish it, and charge for it, on its side.").clicked() { j.stop.store(true, Ordering::Relaxed); }
+                    if ui.add_enabled(!j.stop.load(Ordering::Relaxed), Button::new("Stop")).on_hover_text(if j.local { "Closes ACE-Step, which frees its memory. It starts again when you make music." } else { "The service may still finish it, and charge for it, on its side." }).clicked() { j.stop.store(true, Ordering::Relaxed); }
                 });
-                if j.stop.load(Ordering::Relaxed) { k.job = None; }
+                if j.stop.load(Ordering::Relaxed) { if j.local { self.ace.close(); } k.job = None; }
             } else {
                 let (r, _) = ui.allocate_exact_size(vec2(150.0, 30.0), Sense::hover());
                 go = crate::widgets::btn(ui, r, "make", if k.ask.voice { "Make the voice" } else { "Make the music" }, true).clicked();

@@ -31,12 +31,22 @@ impl Range {
     }
 }
 
+const CURVE: &str = "knob can follow a curve";
+const CURVE_ASKED: &str = "knob wants a curve";
+/// Draws a knob whose menu also offers a curve in the playlist. True when that was chosen.
+pub fn with_curve<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    ui.data_mut(|d| d.insert_temp(Id::unique(CURVE), true));
+    let r = f(ui);
+    (r, ui.data_mut(|d| { d.remove::<bool>(Id::unique(CURVE)); d.remove_temp::<bool>(Id::unique(CURVE_ASKED)).is_some() }))
+}
+
 /// Dragging and the wheel for knobs and faders. `travel`: points for the whole range. Returns the new value.
 fn turn(ui: &Ui, r: &Response, v: f64, rg: &Range, travel: f32, name: &str) -> Option<f64> {
     let id = r.id.with("x");
     let mut typed = None;
     r.context_menu(|ui| {
         crate::menus::header(ui, name);
+        if ui.data(|d| d.get_temp::<bool>(Id::unique(CURVE)).unwrap_or(false)) && ui.button("Shape it in the playlist").on_hover_text("A curve that turns this knob while the song plays").clicked() { ui.data_mut(|d| d.insert_temp(Id::unique(CURVE_ASKED), true)); }
         if ui.button("Reset").clicked() { typed = Some(rg.def); }
         if ui.button("Minimum").clicked() { typed = Some(rg.min); }
         if ui.button("Maximum").clicked() { typed = Some(rg.max); }

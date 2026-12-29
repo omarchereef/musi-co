@@ -10,7 +10,7 @@ use musico_core::model::*;
 
 /// The place in a grid that was right-clicked.
 #[derive(Clone)]
-pub enum Spot { Note, Roll(i32, f64), Clip(String), Line(usize, f64) }
+pub enum Spot { Note, Roll(i32, f64), Clip(String), Line(usize, f64), /** a point of a curve in the playlist */ Point(String, usize) }
 
 pub const LENGTHS: [(f64, &str); 6] = [(4.0, "1 bar"), (2.0, "1/2"), (1.0, "1/4"), (0.5, "1/8"), (0.25, "1/16"), (0.125, "1/32")];
 const CHORDS: [(&str, &[i32]); 9] = [("Major", &[0, 4, 7]), ("Minor", &[0, 3, 7]), ("7th", &[0, 4, 7, 10]), ("Major 7th", &[0, 4, 7, 11]), ("Minor 7th", &[0, 3, 7, 10]), ("Sus4", &[0, 5, 7]), ("Power (5th)", &[0, 7, 12]), ("Diminished", &[0, 3, 6]), ("Hijaz (Arabic)", &[0, 1, 4, 7])];
@@ -48,7 +48,7 @@ impl App {
         let mut open = true;
         Popup::new(id, self.ctx.clone(), PopupAnchor::Position(at), LayerId::new(Order::Foreground, id)).kind(PopupKind::Menu).layout(Layout::top_down_justified(Align::Min)).style(containers::menu::menu_style).open_bool(&mut open).show(|ui| {
             ui.set_min_width(200.0);
-            match &spot { Spot::Note => self.note_menu(ui), Spot::Roll(p, b) => self.roll_menu(ui, *p, *b), Spot::Clip(id) => self.clip_menu(ui, id), Spot::Line(k, b) => self.line_menu(ui, *k, *b) }
+            match &spot { Spot::Note => self.note_menu(ui), Spot::Roll(p, b) => self.roll_menu(ui, *p, *b), Spot::Clip(id) => self.clip_menu(ui, id), Spot::Line(k, b) => self.line_menu(ui, *k, *b), Spot::Point(id, i) => self.point_menu(ui, id, *i) }
         });
         if !open { self.spot = None; }
     }
@@ -59,7 +59,7 @@ impl App {
         let (sel, id) = (self.roll.sel.clone(), self.ch.clone());
         self.edit(|d| if let Some(c) = d.cur_mut().data.get_mut(&id) { for (_, n) in c.notes.iter_mut().enumerate().filter(|(i, _)| sel.contains(i)) { f(n); } });
     }
-    fn put_notes(&mut self, v: Vec<Note>) {
+    pub fn put_notes(&mut self, v: Vec<Note>) {
         let (id, k) = (self.ch.clone(), v.len());
         let n = self.edit(|d| { let c = d.cur_mut().data.entry(id).or_default(); let n = c.notes.len(); c.notes.extend(v); n });
         self.roll.sel = (n..n + k).collect();
@@ -67,7 +67,7 @@ impl App {
     fn note_menu(&mut self, ui: &mut Ui) {
         let all = self.notes();
         let Some(first) = self.roll.sel.iter().min().and_then(|i| all.get(*i)).cloned() else { return };
-        header(ui, &if self.roll.sel.len() > 1 { format!("{} notes", self.roll.sel.len()) } else { format!("{} · velocity {:.0}", note_name(first.p), first.v) });
+        header(ui, &if self.roll.sel.len() > 1 { { let p: Vec<i32> = self.roll.sel.iter().filter_map(|i| all.get(*i)).map(|n| n.p).collect(); format!("{} notes{}", p.len(), musico_core::chords::name(&p).map(|c| format!(" · {c}")).unwrap_or_default()) } } else { format!("{} · velocity {:.0}", note_name(first.p), first.v) });
         if item(ui, "Velocity…", "") { self.ask = Some(Ask::Name("Velocity (1 to 127)".into(), format!("{:.0}", first.v), Box::new(|a, s| match s.parse::<f32>() { Ok(v) if (1.0..=127.0).contains(&v) => a.on_notes(|n| n.v = v), _ => a.fail("The velocity is a number from 1 to 127.") }))); }
         ui.menu_button("Length", |ui| for (l, n) in LENGTHS { if tick(ui, (first.d - l).abs() < 1e-6, n) { self.on_notes(|x| x.d = l); self.roll.len = l; } });
         ui.menu_button("Transpose", |ui| for (k, n) in [(12, "+1 octave"), (7, "+5th"), (1, "+1 semitone"), (-1, "−1 semitone"), (-7, "−5th"), (-12, "−1 octave")] { if ui.button(n).clicked() { self.on_notes(|x| x.p = (x.p + k).clamp(0, 127)); } });
@@ -91,6 +91,7 @@ impl App {
             self.put_notes(v.iter().map(|k| Note { s: beat, d, p: (pitch + k).min(127), v: 100.0, ..Default::default() }).collect());
             for k in v { self.touch((pitch + k).min(127)); }
         } });
+        if item(ui, "Stamp chords under the notes", "Ctrl+K") { self.stamp_chords(); }
         if can(ui, !self.roll.clip.is_empty(), "Paste here", "Ctrl+V") { let mut v = self.roll.clip.clone(); let a = v.iter().map(|n| n.s).fold(f64::MAX, f64::min); for n in &mut v { n.s += beat - a; } self.put_notes(v); }
         if item(ui, "Select all", "Ctrl+A") { self.roll.sel = (0..self.notes().len()).collect(); }
         if item(ui, "Quantize all", "") { self.roll.sel.clear(); self.quantize(); }
@@ -113,15 +114,19 @@ impl App {
         if c.kind == "pattern" {
             let Some(p) = s.pattern(&c.target) else { return };
             header(ui, &p.name);
+            self.clip_fx_menu(ui, &s, &c);
             if item(ui, "Open in the channel rack", "F6") { self.go_pattern(&c.target); self.wins.open(&ctx, Win::Rack); }
             if item(ui, "Open in the piano roll", "F7") { self.go_pattern(&c.target); self.wins.open(&ctx, Win::Piano); }
             if item(ui, "Rename the pattern…", "") { let t = target.clone(); self.rename("Rename the pattern", &p.name, move |d, n| if let Some(p) = d.pattern_mut(&t) { p.name = n; }); }
             let t = target.clone();
             self.colour_menu(ui, move |d, c| if let Some(p) = d.pattern_mut(&t) { p.color = c; });
+            if item(ui, "Split by channel…", "") { self.split_pattern(&target); }
             if item(ui, "Make unique", "") { self.edit(|d| { let Some(mut p) = d.pattern(&target).cloned() else { return }; p.id = uid(); p.name += " (u)"; if let Some(x) = d.playlist.clips.iter_mut().find(|x| x.id == id) { x.target.clone_from(&p.id); } d.patterns.push(p); }); }
-        } else {
+        } else if c.kind == "auto" { self.curve_menu(ui, &s, &c); } else {
             let Some(ch) = s.channel(&c.target) else { return };
             header(ui, &ch.name);
+            self.clip_fx_menu(ui, &s, &c);
+            if item(ui, "Split into stems…", "") { self.split_open(&id); }
             if item(ui, "Show its mixer track", "F9") { self.ins = ch.insert.unwrap_or(0); self.wins.open(&ctx, Win::Mixer); }
             if item(ui, "Rename…", "") { let t = target.clone(); self.rename("Rename the sound", &ch.name, move |d, n| if let Some(p) = d.channel_mut(&t) { p.name = n; }); }
             let t = target.clone();
@@ -189,6 +194,7 @@ impl App {
         if item(ui, "Rename…", "") { let i = i.clone(); self.rename("Rename the pattern", &p.name, move |d, n| if let Some(p) = d.pattern_mut(&i) { p.name = n; }); }
         { let i = i.clone(); self.colour_menu(ui, move |d, c| if let Some(p) = d.pattern_mut(&i) { p.color = c; }); }
         if item(ui, "Clone", "") { self.go_pattern(id); self.clone_pattern(); }
+        if can(ui, p.data.values().filter(|c| !c.notes.is_empty() || c.steps.iter().any(|s| s.is_on())).count() > 1, "Split by channel…", "") { self.split_pattern(id); }
         ui.separator();
         if can(ui, s.patterns.len() > 1, "Delete", "") { self.delete_pattern(id); }
     }

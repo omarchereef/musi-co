@@ -43,6 +43,12 @@ impl App {
             Some(k) => self.roll.zoom = (self.roll.zoom * if k == 2 { 0.75 } else { 1.333 }).clamp(12.0, 600.0),
             None => {}
         }
+        if x + 70.0 < head.right() {
+            let r = Rect::from_min_size(pos2(x, head.top()), vec2(70.0, head.height()));
+            let b = btn(ui, r, "chords", "Chords", false).on_hover_text("Chords that suit the notes, and progressions");
+            Popup::menu(&b).show(|ui| self.chord_tools(ui));
+            x += 75.0;
+        }
         self.take_ui(ui, &mut x, head);
         let empty = vec![];
         let notes: &Vec<Note> = s.cur().data.get(&self.ch).map_or(&empty, |c| &c.notes);

@@ -206,7 +206,7 @@ pub fn apply(d: &mut Song, tool: &str, a: &Value, plugin: &dyn Fn(&str, bool) ->
         }
         "add_effect" => {
             let i = track(d, a, "track")?;
-            if d.mixer[i].fx.len() >= 10 { return Err("This mixer track already has 10 effects.".into()); }
+            if d.mixer[i].fx.len() >= SLOTS { return Err(format!("This mixer track already has {SLOTS} effects.")); }
             let f = if let Some(v) = txt(a, "vst_plugin") { let (path, n) = plugin(v, false)?; Fx::plugin(&path, &n) } else {
                 let k = txt(a, "type").ok_or("Give a type or a vst_plugin")?;
                 let u = effect(k).ok_or_else(|| format!("There is no effect called {k}. There are: {}", defs().effects.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ")))?;

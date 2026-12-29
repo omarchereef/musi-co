@@ -1,14 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Musi-Co's window. The song, the instruments and the sound engine are in musico-core.
+mod ace;
 mod app;
 mod art;
 mod assist;
 mod audio;
 mod bidi;
 mod browser;
+mod chordwin;
 mod cloud;
+mod curves;
 mod device;
+mod fxview;
 mod help;
+mod keymap;
 mod look;
 mod net;
 mod sounds;
@@ -26,6 +31,8 @@ mod voice;
 mod looper;
 mod settings;
 mod shelf;
+mod sky;
+mod split;
 mod top;
 mod update;
 mod viz;
@@ -39,6 +46,7 @@ fn main() -> eframe::Result {
     match (args.get(1).map(String::as_str), args.get(2)) {
         (Some("--plugin"), Some(mem)) => std::process::exit(vst::child::run(mem)),
         (Some("--mcp"), _) => std::process::exit(mcp::run(&musico_core::store::Dirs::find())),
+        (Some("--split"), _) => std::process::exit(split::child(&args[2..])),
         (Some("--probe"), Some(path)) => std::process::exit(vst::child::probe(path)),
         _ => {}
     }

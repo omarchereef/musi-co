@@ -77,6 +77,20 @@ pub fn remove_cover(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Moves songs to the "deleted" folder, where they can still be found. One that can't be moved doesn't stop the others:
+/// it stays where it is, and what went wrong comes back.
+pub fn delete(dirs: &Dirs, folders: &[PathBuf]) -> Vec<String> {
+    let bin = dirs.own.join("deleted");
+    if let Err(e) = fs::create_dir_all(&bin) { return vec![format!("{}: {e}", bin.display())]; }
+    folders.iter().filter_map(|f| {
+        let name = f.file_name()?.to_string_lossy().into_owned();
+        // a song of the same folder name may be there already
+        let mut to = bin.join(&name);
+        while to.exists() { to = bin.join(format!("{name}_{}", crate::model::uid())); }
+        fs::rename(f, &to).err().map(|e| format!("{}: {e}", f.display()))
+    }).collect()
+}
+
 /// Renames a song that is not open: what is saved, and changes that are not saved yet.
 pub fn rename(folder: &Path, name: &str) -> Result<(), String> {
     let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
@@ -118,6 +132,22 @@ mod tests {
         rename(&d.folder, "  Second   one ").unwrap();
         assert_eq!(one().name, "Second one");
         assert!(rename(&d.folder, "  ").is_err());
+        fs::remove_dir_all(own).unwrap();
+    }
+    #[test]
+    fn several_songs_are_deleted_at_once() {
+        let own = std::env::temp_dir().join(format!("musico-delete-{}", std::process::id()));
+        let dirs = Dirs { own: own.clone(), old: own.join("old") };
+        let made: Vec<PathBuf> = ["A", "B", "C"].iter().map(|n| Doc::create(&dirs, Song::with_drums(n, 120.0)).unwrap().folder).collect();
+        // one of the same folder name was deleted before, and one is already gone
+        let same = own.join("deleted").join(made[0].file_name().unwrap());
+        fs::create_dir_all(&same).unwrap();
+        fs::write(same.join("keep"), b"x").unwrap();
+        let wrong = delete(&dirs, &[made[0].clone(), own.join("projects/gone"), made[1].clone()]);
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        assert_eq!(list(&dirs).iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["C"]);
+        assert!(same.join("keep").is_file());
+        assert_eq!(fs::read_dir(own.join("deleted")).unwrap().flatten().filter(|f| f.path().join("project.json").is_file()).count(), 2);
         fs::remove_dir_all(own).unwrap();
     }
 }
