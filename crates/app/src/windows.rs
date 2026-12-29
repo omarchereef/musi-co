@@ -11,7 +11,7 @@ pub enum Win { Playlist, Rack, Mixer, Piano, Settings, Pads, Keys, Recorder, Voi
 impl Win {
     fn save_name(&self) -> Option<&'static str> { Some(match self { Win::Playlist => "playlist", Win::Rack => "rack", Win::Mixer => "mixer", Win::Piano => "piano", Win::Settings => "settings", Win::Pads => "pads", Win::Keys => "keys", Win::Recorder => "recorder", Win::Voice => "voice", Win::Looper => "looper", Win::Sounds => "sounds", Win::Agents => "agents", Win::Copilot => "copilot", Win::Patterns => "patterns", Win::Beats => "beats", Win::Icons => "icons", Win::Support => "support", Win::About => "about", Win::Export => "export", _ => return None }) }
     fn id(&self) -> Id { Id::unique(("win", format!("{self:?}"))) }
-    fn layer(&self) -> LayerId { LayerId::new(Order::Middle, self.id()) }
+    pub fn layer(&self) -> LayerId { LayerId::new(Order::Middle, self.id()) }
     fn min(&self) -> Vec2 { match self { Win::Try => vec2(560.0, 220.0), Win::Inst(_) => vec2(520.0, 220.0), Win::Fx(_) => vec2(300.0, 140.0), Win::Mixer => vec2(480.0, 280.0), Win::Voice => vec2(820.0, 560.0), Win::Looper => vec2(920.0, 560.0), Win::Sounds => vec2(560.0, 300.0), _ => vec2(380.0, 200.0) } }
 }
 
@@ -70,6 +70,14 @@ impl Wins {
         o.fit = false;
         let h = (HEAD + body).min(self.space.y.max(300.0));
         o.rect = Rect::from_min_size(pos2(o.rect.min.x, o.rect.min.y.min((self.space.y - h).max(0.0))), vec2(o.rect.width(), h));
+    } }
+    /// Around a plugin's own window, with `more` above and below it when there is room.
+    pub fn fit_plugin(&mut self, w: &Win, body: Vec2, more: f32) { let space = self.space; if let Some(o) = self.all.iter_mut().find(|o| o.win == *w) {
+        o.fit = false;
+        // too tall for the screen: a bar to scroll with stands beside it
+        let bar = if body.y + HEAD + 2.0 > space.y { 16.0 } else { 0.0 };
+        let s = (body + vec2(2.0 + bar, HEAD + 2.0 + more)).max(w.min()).min(space);
+        o.rect = Rect::from_min_size(o.rect.min.min((space - s).to_pos2()).max(Pos2::ZERO), s);
     } }
     /// The window under a point of the workspace.
     pub fn at(&self, ctx: &Context, p: Pos2) -> Option<Win> { let l = ctx.layer_id_at(p)?; self.all.iter().find(|o| o.open && o.win.layer() == l).map(|o| o.win.clone()) }
