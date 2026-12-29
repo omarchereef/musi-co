@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Musi-Co's window. The song, the instruments and the sound engine are in musico-core.
+mod ace;
 mod app;
 mod art;
 mod assist;

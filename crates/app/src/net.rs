@@ -7,7 +7,7 @@ use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body, http::Response};
 
-fn agent() -> &'static Agent {
+pub fn agent() -> &'static Agent {
     static A: OnceLock<Agent> = OnceLock::new();
     A.get_or_init(|| Agent::config_builder().user_agent("Musi-Co").https_only(true)
         .timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(Duration::from_secs(40))).timeout_recv_body(None)
