@@ -2114,7 +2114,6 @@
 "base": "https://raw.githubusercontent.com/sgossner/VCSL/master/",
 "kind": "kit",
 "release": 0.3,
-"level": 12,
 "zones": [
 {
 "n": 48,
@@ -2177,7 +2176,6 @@
 "base": "https://raw.githubusercontent.com/sgossner/VCSL/master/",
 "kind": "kit",
 "release": 0.3,
-"level": 19,
 "zones": [
 {
 "n": 48,
@@ -2275,7 +2273,6 @@
 "base": "https://raw.githubusercontent.com/sgossner/VSCO-2-CE/master/",
 "kind": "kit",
 "release": 0.4,
-"level": 22,
 "zones": [
 {
 "n": 48,
