@@ -11,6 +11,7 @@ pub mod loopfx;
 pub mod mix;
 pub mod midifile;
 pub mod model;
+pub mod nebula;
 pub mod packs;
 pub mod ops;
 pub mod plan;

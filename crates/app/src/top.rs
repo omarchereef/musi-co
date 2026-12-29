@@ -367,6 +367,7 @@ impl App {
         });
         menu(ui, "TOOLS", &mut |ui| {
             if it(ui, "Plugin library", "F8") { self.open_shelf(); }
+            if it(ui, "Sound map", "") { self.wins.open(&ctx, Win::Sky); }
             if it(ui, "Sound library", "Shift+F8") { self.open_sounds(); }
             if it(ui, "Record audio…", "") { self.open_recorder(); }
             if it(ui, "Voice Live", "Shift+F3") { self.open_voice(); }

@@ -24,7 +24,7 @@ impl App {
     /// The keys that sound now: the ones held, and what the song plays.
     fn sounding(&self) -> Vec<i32> {
         let s = self.doc.song();
-        let mut v: Vec<i32> = self.held.values().map(|v| v.1).chain(self.midi.held()).collect();
+        let mut v: Vec<i32> = self.held.values().map(|v| v.1).chain(self.midi.held()).chain(self.maker.heard.iter().flat_map(|h| h.2[h.3].clone())).collect();
         if !self.playing() { return v; }
         let pos = self.pos();
         let mut add = |p: &Pattern, at: f64| for (id, c) in &p.data { if s.channel(id).is_some_and(|c| !c.mute && tuned(c)) { v.extend(c.notes.iter().filter(|n| n.s <= at + 1e-6 && at < n.s + n.d).map(|n| n.p)); } };
