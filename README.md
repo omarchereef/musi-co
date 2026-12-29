@@ -146,8 +146,7 @@ Insert tracks with pan, volume, mute, solo, routing and recording, and **10 FL-s
 - **Co-pilot (F11)**: a mix assistant that listens to every track and suggests fixes, and mastering to the loudness you choose or to match a reference song.
 - **Online generators**: make music or a voice with [OpenRouter](https://openrouter.ai), [deAPI](https://deapi.ai), [ElevenLabs](https://elevenlabs.io), [Google Gemini](https://ai.google.dev) or [FLORA](https://flora.ai), with your own key. The result lands in the playlist. Keys stay on your computer and go only to that service.
 - **Built-in MCP server**: Claude, Cursor and other AI agents can read your song, add channels, write beats and notes, arrange, mix and export. The **MCP** button shows what to paste.
-
-Making music with an AI model on your own computer (ACE-Step) was part of Musi-Co 0.7 and is not in this version.
+- **Music made on your own computer**: [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) (MIT), free, with no key and no limit. The Co-pilot installs it when you ask (about 15 GB, for an NVIDIA graphics card); one that Musi-Co 0.7 installed is used as it is. It is a separate program in Python, which runs only while you make music.
 
 ### 🎨 Themes
 Musi-Co, Studio Slate, Midnight, **Tunis**, Neon, Sand (light) and Graphite, plus any accent color.

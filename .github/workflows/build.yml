@@ -118,6 +118,10 @@ jobs:
           echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./target/release/musico.exe --mcp | tee mcp.txt | head -c 300
           grep -q write_notes mcp.txt
           cargo test --release -p musico -- --ignored a_real_recording
+      # what the Co-pilot would download to install ACE-Step is there, and is what Musi-Co expects
+      - name: ACE-Step can be fetched
+        timeout-minutes: 8
+        run: cargo test --release -p musico -- --ignored --nocapture ace_step_can_be_fetched
       # install it as a person would, start the installed program, take it off again; then over the older Musi-Co
       # and a test version, the way the older one updates itself
       - name: Installer
