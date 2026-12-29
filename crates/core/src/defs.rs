@@ -106,7 +106,9 @@ pub fn defs() -> &'static Defs {
         let r: Raw = serde_json::from_str(include_str!("../data/defs.json")).expect("defs.json");
         let mut instruments = units(r.instruments);
         instruments.push(("real".into(), crate::real::unit()));
-        Defs { instruments, effects: units(r.effects), chains: r.chains, themes: r.themes, glyphs: r.glyphs, pack_icons: r.pack_icons, templates: r.templates }
+        let mut effects = units(r.effects);
+        effects.extend(units(serde_json::from_str(include_str!("../data/effects2.json")).expect("effects2.json")));
+        Defs { instruments, effects, chains: r.chains, themes: r.themes, glyphs: r.glyphs, pack_icons: r.pack_icons, templates: r.templates }
     })
 }
 

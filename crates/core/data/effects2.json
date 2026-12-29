@@ -1,0 +1,665 @@
+{
+ "pressure": {
+  "label": "Musi Pressure",
+  "about": "Mastering compressor with eleven characters, automatic threshold and gain",
+  "group": "Dynamics",
+  "defs": [
+   {
+    "k": "detector",
+    "label": "Detector",
+    "kind": "select",
+    "opts": [
+     "forward",
+     "feedback",
+     "side"
+    ],
+    "labels": [
+     "Feedforward",
+     "Feedback",
+     "Sidechain"
+    ],
+    "def": "forward",
+    "group": "Detection"
+   },
+   {
+    "k": "source",
+    "label": "Sidechain from",
+    "kind": "insert",
+    "def": 1,
+    "group": "Detection"
+   },
+   {
+    "k": "algo",
+    "label": "Character",
+    "kind": "select",
+    "opts": [
+     "neutral",
+     "smooth",
+     "glue",
+     "punch",
+     "opto",
+     "tube",
+     "fet",
+     "tape",
+     "dense",
+     "wall",
+     "upward"
+    ],
+    "labels": [
+     "Neutral",
+     "Smooth",
+     "Glue",
+     "Punch",
+     "Opto",
+     "Tube",
+     "FET",
+     "Tape",
+     "Dense",
+     "Wall",
+     "Upward"
+    ],
+    "def": "neutral",
+    "group": "Detection"
+   },
+   {
+    "k": "hp",
+    "label": "HP",
+    "min": 20,
+    "max": 1000,
+    "def": 20,
+    "group": "Detection",
+    "unit": "Hz",
+    "log": true
+   },
+   {
+    "k": "lp",
+    "label": "LP",
+    "min": 1000,
+    "max": 20480,
+    "def": 20480,
+    "group": "Detection",
+    "unit": "Hz",
+    "log": true
+   },
+   {
+    "k": "attack",
+    "label": "Attack",
+    "min": 0.05,
+    "max": 250,
+    "def": 20,
+    "group": "Compression",
+    "unit": "ms",
+    "log": true
+   },
+   {
+    "k": "release",
+    "label": "Release",
+    "min": 5,
+    "max": 2500,
+    "def": 200,
+    "group": "Compression",
+    "unit": "ms",
+    "log": true
+   },
+   {
+    "k": "rel_mode",
+    "label": "Release mode",
+    "kind": "select",
+    "opts": [
+     "steady",
+     "adaptive",
+     "two"
+    ],
+    "labels": [
+     "Continuous",
+     "Adaptive",
+     "Two stages"
+    ],
+    "def": "steady",
+    "group": "Compression"
+   },
+   {
+    "k": "threshold",
+    "label": "Threshold",
+    "min": -60,
+    "max": 0,
+    "def": -18,
+    "group": "Compression",
+    "unit": "dB"
+   },
+   {
+    "k": "auto_th",
+    "label": "Auto threshold",
+    "kind": "toggle",
+    "def": 0,
+    "group": "Compression"
+   },
+   {
+    "k": "ratio",
+    "label": "Ratio",
+    "min": 1,
+    "max": 20,
+    "def": 3,
+    "group": "Compression",
+    "unit": ": 1",
+    "log": true
+   },
+   {
+    "k": "channels",
+    "label": "Channels",
+    "kind": "select",
+    "opts": [
+     "stereo",
+     "mid",
+     "sides"
+    ],
+    "labels": [
+     "Stereo",
+     "Mid only",
+     "Sides only"
+    ],
+    "def": "stereo",
+    "group": "Output"
+   },
+   {
+    "k": "link",
+    "label": "Link",
+    "min": 0,
+    "max": 1,
+    "def": 1,
+    "group": "Output",
+    "unit": ""
+   },
+   {
+    "k": "gain",
+    "label": "Gain",
+    "min": -12,
+    "max": 24,
+    "def": 0,
+    "group": "Output",
+    "unit": "dB",
+    "bipolar": true
+   },
+   {
+    "k": "auto_gain",
+    "label": "Auto gain",
+    "kind": "toggle",
+    "def": 0,
+    "group": "Output"
+   },
+   {
+    "k": "over",
+    "label": "Oversampling",
+    "kind": "toggle",
+    "def": 0,
+    "group": "Output"
+   },
+   {
+    "k": "dc",
+    "label": "DC filter",
+    "kind": "toggle",
+    "def": 0,
+    "group": "Output"
+   },
+   {
+    "k": "delta",
+    "label": "Delta",
+    "kind": "toggle",
+    "def": 0,
+    "group": "Output"
+   }
+  ],
+  "presets": {
+   "Master: gentle glue": {
+    "algo": "glue",
+    "threshold": -20,
+    "ratio": 2,
+    "attack": 30,
+    "release": 180,
+    "rel_mode": "adaptive",
+    "auto_gain": 1,
+    "hp": 90
+   },
+   "Master: loud": {
+    "algo": "dense",
+    "threshold": -16,
+    "ratio": 4,
+    "attack": 10,
+    "release": 80,
+    "auto_th": 1,
+    "auto_gain": 1,
+    "over": 1,
+    "hp": 60
+   },
+   "Drums: punch": {
+    "algo": "punch",
+    "threshold": -22,
+    "ratio": 4,
+    "attack": 25,
+    "release": 90,
+    "gain": 4
+   },
+   "Voice: close": {
+    "algo": "opto",
+    "threshold": -26,
+    "ratio": 4,
+    "attack": 8,
+    "release": 220,
+    "rel_mode": "two",
+    "gain": 6,
+    "hp": 100
+   },
+   "Bass: even": {
+    "algo": "fet",
+    "threshold": -24,
+    "ratio": 6,
+    "attack": 5,
+    "release": 120,
+    "gain": 5
+   },
+   "Bring up the quiet": {
+    "algo": "upward",
+    "threshold": -24,
+    "ratio": 2,
+    "attack": 40,
+    "release": 300
+   }
+  }
+ },
+ "sweet": {
+  "label": "Musi Sweetener",
+  "about": "One knob: louder, fuller and brighter, with four characters",
+  "group": "Dynamics",
+  "defs": [
+   {
+    "k": "amount",
+    "label": "Amount",
+    "min": 0,
+    "max": 1,
+    "def": 0.5,
+    "group": "",
+    "unit": ""
+   },
+   {
+    "k": "mode",
+    "label": "Character",
+    "kind": "select",
+    "opts": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ],
+    "labels": [
+     "A · Clean",
+     "B · Bright",
+     "C · Warm bass",
+     "D · Loud"
+    ],
+    "def": "a",
+    "group": ""
+   }
+  ],
+  "presets": {}
+ },
+ "rider": {
+  "label": "Musi Pitch Rider",
+  "about": "Pitch correction, harmonies, formants, vibrato and an arpeggiator for one voice",
+  "group": "Vocal",
+  "defs": [
+   {
+    "k": "key",
+    "label": "Key",
+    "kind": "select",
+    "opts": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "labels": [
+     "C",
+     "C#",
+     "D",
+     "D#",
+     "E",
+     "F",
+     "F#",
+     "G",
+     "G#",
+     "A",
+     "A#",
+     "B"
+    ],
+    "def": 0,
+    "group": "Notes"
+   },
+   {
+    "k": "scale",
+    "label": "Scale",
+    "kind": "select",
+    "opts": [
+     "major",
+     "minor",
+     "harmonic",
+     "hijaz",
+     "majpenta",
+     "minpenta",
+     "blues",
+     "dorian",
+     "chromatic"
+    ],
+    "labels": [
+     "Major",
+     "Minor",
+     "Harmonic minor",
+     "Hijaz",
+     "Major pentatonic",
+     "Minor pentatonic",
+     "Blues",
+     "Dorian",
+     "Chromatic (all notes)"
+    ],
+    "def": "chromatic",
+    "group": "Notes"
+   },
+   {
+    "k": "range",
+    "label": "Voice",
+    "kind": "select",
+    "opts": [
+     "any",
+     "bass",
+     "tenor",
+     "alto",
+     "instrument"
+    ],
+    "labels": [
+     "Any voice",
+     "Bass / baritone",
+     "Baritone / tenor",
+     "Alto / soprano",
+     "Instrument"
+    ],
+    "def": "any",
+    "group": "Notes"
+   },
+   {
+    "k": "notes",
+    "label": "Keys from",
+    "kind": "channel",
+    "def": "",
+    "group": "Notes"
+   },
+   {
+    "k": "mode",
+    "label": "Voices",
+    "kind": "select",
+    "opts": [
+     "mono",
+     "third",
+     "fifth",
+     "triad",
+     "octave_up",
+     "octave_down",
+     "octaves",
+     "choir"
+    ],
+    "labels": [
+     "One voice",
+     "+ third",
+     "+ fifth",
+     "Chord",
+     "+ octave up",
+     "+ octave down",
+     "Three octaves",
+     "Choir"
+    ],
+    "def": "mono",
+    "group": "Notes"
+   },
+   {
+    "k": "speed",
+    "label": "Correction speed",
+    "min": 0,
+    "max": 400,
+    "def": 30,
+    "group": "Pitch correction",
+    "unit": "ms"
+   },
+   {
+    "k": "steady",
+    "label": "Stabilization",
+    "min": 0,
+    "max": 1,
+    "def": 0.3,
+    "group": "Pitch correction",
+    "unit": ""
+   },
+   {
+    "k": "response",
+    "label": "Response",
+    "min": 0,
+    "max": 1,
+    "def": 0.2,
+    "group": "Pitch correction",
+    "unit": ""
+   },
+   {
+    "k": "amount",
+    "label": "Amount",
+    "min": 0,
+    "max": 1,
+    "def": 1,
+    "group": "Pitch correction",
+    "unit": ""
+   },
+   {
+    "k": "sibilants",
+    "label": "Sibilant pass",
+    "min": 0,
+    "max": 1,
+    "def": 1,
+    "group": "Pitch correction",
+    "unit": ""
+   },
+   {
+    "k": "octave",
+    "label": "Octave filter",
+    "kind": "toggle",
+    "def": 1,
+    "group": "Pitch correction"
+   },
+   {
+    "k": "formant",
+    "label": "Formant",
+    "min": -12,
+    "max": 12,
+    "def": 0,
+    "group": "Voice variation",
+    "unit": "st",
+    "bipolar": true
+   },
+   {
+    "k": "keep",
+    "label": "Keep the throat",
+    "kind": "toggle",
+    "def": 1,
+    "group": "Voice variation"
+   },
+   {
+    "k": "transpose",
+    "label": "Transpose",
+    "min": -12,
+    "max": 12,
+    "def": 0,
+    "group": "Voice variation",
+    "unit": "st",
+    "step": 1,
+    "bipolar": true
+   },
+   {
+    "k": "glide",
+    "label": "Gliding",
+    "min": 0,
+    "max": 500,
+    "def": 0,
+    "group": "Voice variation",
+    "unit": "ms"
+   },
+   {
+    "k": "human",
+    "label": "Humanize",
+    "min": 0,
+    "max": 1,
+    "def": 0.2,
+    "group": "Voice variation",
+    "unit": ""
+   },
+   {
+    "k": "vibrato",
+    "label": "Vibrato",
+    "min": 0,
+    "max": 1,
+    "def": 0,
+    "group": "Voice variation",
+    "unit": ""
+   },
+   {
+    "k": "vib_rate",
+    "label": "Vibrato rate",
+    "min": 0.5,
+    "max": 10,
+    "def": 5.5,
+    "group": "Voice variation",
+    "unit": "Hz"
+   },
+   {
+    "k": "detune",
+    "label": "Detune",
+    "min": 0,
+    "max": 100,
+    "def": 0,
+    "group": "Voice variation",
+    "unit": "ct"
+   },
+   {
+    "k": "spread",
+    "label": "Spread",
+    "min": 0,
+    "max": 1,
+    "def": 0.5,
+    "group": "Voice variation",
+    "unit": ""
+   },
+   {
+    "k": "arp",
+    "label": "Shape",
+    "kind": "select",
+    "opts": [
+     "off",
+     "up",
+     "down",
+     "updown",
+     "random"
+    ],
+    "labels": [
+     "Off",
+     "Up",
+     "Down",
+     "Up and down",
+     "Random"
+    ],
+    "def": "off",
+    "group": "Arpeggiator"
+   },
+   {
+    "k": "arp_rate",
+    "label": "Rate",
+    "kind": "select",
+    "opts": [
+     1,
+     0.5,
+     0.3333,
+     0.25,
+     0.1667,
+     0.125
+    ],
+    "labels": [
+     "1 beat",
+     "1/2 beat",
+     "1/3 beat",
+     "1/4 beat",
+     "1/6 beat",
+     "1/8 beat"
+    ],
+    "def": 0.25,
+    "group": "Arpeggiator"
+   },
+   {
+    "k": "arp_span",
+    "label": "Octaves",
+    "min": 1,
+    "max": 3,
+    "def": 1,
+    "group": "Arpeggiator",
+    "unit": "",
+    "step": 1
+   }
+  ],
+  "presets": {
+   "Natural": {
+    "speed": 90,
+    "steady": 0.4,
+    "human": 0.4,
+    "amount": 0.8
+   },
+   "Robot": {
+    "speed": 0,
+    "steady": 0.1,
+    "response": 0,
+    "human": 0
+   },
+   "Pop chorus": {
+    "speed": 20,
+    "mode": "third",
+    "spread": 0.7,
+    "detune": 12
+   },
+   "Choir": {
+    "speed": 40,
+    "mode": "choir",
+    "spread": 1,
+    "detune": 25,
+    "vibrato": 0.15,
+    "human": 0.6
+   },
+   "Deep": {
+    "formant": -5,
+    "transpose": -5,
+    "speed": 30
+   },
+   "Chipmunk": {
+    "formant": 7,
+    "transpose": 7,
+    "speed": 10
+   },
+   "Arpeggio": {
+    "speed": 0,
+    "arp": "up",
+    "arp_rate": 0.25,
+    "mode": "triad",
+    "human": 0,
+    "arp_span": 2
+   }
+  }
+ }
+}

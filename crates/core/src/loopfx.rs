@@ -379,7 +379,7 @@ mod tests {
         for (b, c) in x.chunks(64).enumerate() {
             if b * 64 == press { e.start(); }
             let (mut l, mut r) = (c.to_vec(), c.to_vec());
-            e.run(&mut l, &mut r, &Ctx { when: When { bpm: 120.0, beat: (b * 64) as f64 / 24000.0, playing: true }, bpm: 120.0, side: None });
+            e.run(&mut l, &mut r, &Ctx { when: When { bpm: 120.0, beat: (b * 64) as f64 / 24000.0, playing: true }, bpm: 120.0, side: None, keys: None });
             out.extend(l);
         }
         out

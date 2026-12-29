@@ -1,4 +1,5 @@
 //! Musi-Co without its window: song model and files, instruments, effects, mixer, sequencer, sample packs and export.
+pub mod chords;
 pub mod defs;
 pub mod dsp;
 pub mod engine;
@@ -8,11 +9,14 @@ pub mod live;
 pub mod looper;
 pub mod loopfx;
 pub mod mix;
+pub mod midifile;
 pub mod model;
 pub mod packs;
 pub mod ops;
 pub mod plan;
 pub mod plug;
+pub mod press;
+pub mod rider;
 pub mod real;
 pub mod sample;
 pub mod store;

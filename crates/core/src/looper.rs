@@ -440,7 +440,7 @@ impl Looper {
     fn chain(&mut self, side: usize, l: &mut [f32; BLOCK], r: &mut [f32; BLOCK]) {
         let per = self.cfg.bpm / 60.0 / f64::from(self.sr);
         let beat = if self.running { self.measure * f64::from(self.cfg.beats) } else { self.free_beat };
-        let cx = Ctx { when: When { bpm: self.cfg.bpm, beat, playing: true }, bpm: self.cfg.bpm as f32, side: None };
+        let cx = Ctx { when: When { bpm: self.cfg.bpm, beat, playing: true }, bpm: self.cfg.bpm as f32, side: None, keys: None };
         if side == 0 { self.free_beat = beat + BLOCK as f64 * per; }
         let step = 1.0 / (0.006 * self.sr);
         for s in &mut self.slots[side] {

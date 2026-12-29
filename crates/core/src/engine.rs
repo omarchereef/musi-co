@@ -47,17 +47,39 @@ impl Eye {
     }
 }
 
+/// How many effects can be looked at closely at once, and how far back.
+pub const LENSES: usize = 4;
+pub const LOOK_BACK: usize = 512;
+/// Every point stands for this many blocks.
+const POINT: u32 = 8;
+/// A close look at one effect, for the pictures in its window: levels in and out, the gain taken, and what `Proc::look` tells.
+pub struct Lens { key: AtomicU64, at: AtomicU32, n: AtomicU32, ring: Vec<[AtomicU32; 5]> }
+impl Lens {
+    fn new() -> Lens { let z = || AtomicU32::new(0); Lens { key: AtomicU64::new(0), at: z(), n: z(), ring: (0..LOOK_BACK).map(|_| std::array::from_fn(|_| z())).collect() } }
+    /// Looks at an effect, by `plan::key` of its id, or at none (0).
+    pub fn watch(&self, key: u64) { if self.key.swap(key, Relaxed) != key { for x in self.ring.iter().flatten() { x.store(0, Relaxed); } } }
+    /// Oldest first: peak in, peak out, dB taken, and the two of `look`.
+    pub fn points(&self) -> Vec<[f32; 5]> { let a = self.at.load(Relaxed) as usize; (1..=LOOK_BACK).map(|i| std::array::from_fn(|k| f32::from_bits(self.ring[(a + i) % LOOK_BACK][k].load(Relaxed)))).collect() }
+    fn see(&self, v: [f32; 5]) {
+        let n = self.n.load(Relaxed);
+        let mut a = self.at.load(Relaxed) as usize;
+        if n == 0 { a = (a + 1) % LOOK_BACK; for x in &self.ring[a] { x.store(0, Relaxed); } self.at.store(a as u32, Relaxed); }
+        self.n.store((n + 1) % POINT, Relaxed);
+        for (k, x) in v.into_iter().enumerate() { let c = &self.ring[a][k]; if k > 2 || x.abs() > f32::from_bits(c.load(Relaxed)).abs() { c.store(x.to_bits(), Relaxed); } }
+    }
+}
+
 pub struct Shared {
     pub playing: AtomicBool, pub recording: AtomicBool, pos: AtomicU64, rec_at: AtomicU64, load: AtomicU32,
     peaks: Vec<[AtomicU32; 2]>, chans: Vec<AtomicU32>, scope: Vec<AtomicU32>, at: AtomicU32, pub input: [AtomicU32; 2],
     /// How many samples plugins hold the mix back.
-    pub late: AtomicU32, pub voices: AtomicU32, pub eyes: [Eye; EYES],
+    pub late: AtomicU32, pub voices: AtomicU32, pub eyes: [Eye; EYES], pub lenses: [Lens; LENSES],
 }
 impl Shared {
     fn new() -> Shared {
         let z = || AtomicU32::new(0);
         Shared { playing: AtomicBool::new(false), recording: AtomicBool::new(false), pos: AtomicU64::new(0), rec_at: AtomicU64::new(0), load: z(), peaks: (0..METERS).map(|_| [z(), z()]).collect(), chans: (0..METERS).map(|_| z()).collect(),
-            scope: (0..SCOPE).map(|_| z()).collect(), at: z(), input: [z(), z()], late: z(), voices: z(), eyes: std::array::from_fn(|_| Eye::new()) }
+            scope: (0..SCOPE).map(|_| z()).collect(), at: z(), input: [z(), z()], late: z(), voices: z(), eyes: std::array::from_fn(|_| Eye::new()), lenses: std::array::from_fn(|_| Lens::new()) }
     }
     pub fn pos(&self) -> f64 { f64::from_bits(self.pos.load(Relaxed)) }
     /// The beat where the last recording began.
@@ -382,7 +404,17 @@ impl Engine {
                     let (mut dl, mut dr) = (l, r);
                     f.dry.run(&mut dl, &mut dr);
                     let side = f.side.filter(|s| *s < n_ins).map(|s| (&self.bus[s].l[..], &self.bus[s].r[..]));
-                    p.run(&mut l, &mut r, &Ctx { when, bpm, side });
+                    let keys = f.keys.map(|c| self.plan.chans.get(c).and_then(|c| c.rt.as_ref()).map_or(0, |rt| {
+                        let mut b = 0u128;
+                        if let Some(v) = &rt.voices { v.each(N as u32, &mut |p, _, _, holds| if holds && (0..128).contains(&p) { b |= 1 << p; }); }
+                        if let Some(v) = &rt.plug { for p in v.held() { b |= 1 << (p & 127); } }
+                        b
+                    }));
+                    let lens = self.shared.lenses.iter().find(|x| x.key.load(Relaxed) == f.key);
+                    let top = |l: &[f32], r: &[f32]| l.iter().chain(r).fold(0f32, |a, x| a.max(x.abs()));
+                    let was = lens.map(|_| top(&l, &r));
+                    p.run(&mut l, &mut r, &Ctx { when, bpm, side, keys });
+                    if let (Some(x), Some(w)) = (lens, was) { let [a, b] = p.look(); x.see([w, top(&l, &r), p.reduction(), a, b]); }
                     for j in 0..N {
                         if !l[j].is_finite() || !r[j].is_finite() { l[j] = 0.0; r[j] = 0.0; }
                         l[j] = dl[j] + (l[j] - dl[j]) * f.mix; r[j] = dr[j] + (r[j] - dr[j]) * f.mix;

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 pub const FORMAT: u32 = 2;
 pub const N_INSERTS: usize = 16;
 pub const N_TRACKS: usize = 24;
+/// Effects a mixer track can hold.
+pub const SLOTS: usize = 25;
 pub const COLORS: [&str; 10] = [
     "#FF5A3C", "#2FD3B5", "#E8B04B", "#8C9BFF", "#C98BFF", "#5BC0F8", "#F27BB0", "#9BD36A", "#F2994A", "#56CCF2",
 ];
@@ -410,6 +412,39 @@ impl Song {
         if self.current_pattern == id { self.current_pattern = self.patterns[0].id.clone(); }
     }
 
+    /// Takes a pattern apart: a new one for every channel that plays in it. Where it lies in the playlist, the new ones
+    /// lie together, each on a track of its own (`below`: right under the first, or else after the last track), and the
+    /// first stays where it was. Returns the new patterns.
+    pub fn split_pattern(&mut self, id: &str, below: bool) -> Vec<String> {
+        let Some(p) = self.pattern(id).cloned() else { return vec![] };
+        let parts: Vec<(&Channel, &Cell)> = self.channels.iter().filter_map(|c| Some((c, p.data.get(&c.id)?))).filter(|(_, c)| !c.notes.is_empty() || c.steps.iter().any(|s| s.is_on())).collect();
+        if parts.len() < 2 { return vec![]; }
+        let bars = self.pattern_beats(&p) / self.sig;
+        let new: Vec<Pattern> = parts.iter().map(|(ch, c)| Pattern { id: uid(), name: format!("{} · {}", p.name, ch.name), color: ch.color.clone(), bars: Some(bars), data: [(ch.id.clone(), (*c).clone())].into(), extra: p.extra.clone() }).collect();
+        let names: Vec<String> = parts.iter().map(|x| x.0.name.clone()).collect();
+        let ids: Vec<String> = new.iter().map(|p| p.id.clone()).collect();
+        let at = self.patterns.iter().position(|x| x.id == id).unwrap_or(0);
+        self.patterns.splice(at..=at, new);
+        if self.current_pattern == id { self.current_pattern.clone_from(&ids[0]); }
+        let mine = |c: &Clip| c.kind == "pattern" && c.target == id;
+        let mut lines: Vec<usize> = self.playlist.clips.iter().filter(|c| mine(c)).map(|c| c.track).collect();
+        lines.sort_unstable(); lines.dedup();
+        // from the bottom up, so the tracks above keep their places
+        for line in lines.into_iter().rev() {
+            let first = if below { line + 1 } else { self.playlist.tracks.iter().enumerate().rposition(|(i, t)| !t.name.starts_with("Track ") || self.playlist.clips.iter().any(|c| c.track == i)).map_or(0, |i| i + 1).max(line + 1) };
+            for (k, n) in names.iter().enumerate().skip(1) {
+                let t = Track { id: uid(), name: n.clone(), ..Default::default() };
+                let to = first + k - 1;
+                if below || to >= self.playlist.tracks.len() { self.playlist.tracks.insert(to.min(self.playlist.tracks.len()), t); if below { for c in &mut self.playlist.clips { if c.track >= to { c.track += 1; } } } } else { self.playlist.tracks[to] = t; }
+            }
+            if let Some(t) = self.playlist.tracks.get_mut(line) && t.name.starts_with("Track ") { t.name.clone_from(&names[0]); }
+            let old: Vec<Clip> = self.playlist.clips.iter().filter(|c| mine(c) && c.track == line).cloned().collect();
+            self.playlist.clips.retain(|c| !(mine(c) && c.track == line));
+            for c in old { for (k, i) in ids.iter().enumerate() { self.playlist.clips.push(Clip { id: uid(), target: i.clone(), track: if k == 0 { line } else { first + k - 1 }, ..c.clone() }); } }
+        }
+        ids
+    }
+
     /// Length of a pattern in beats: whole bars, at least one.
     pub fn pattern_beats(&self, p: &Pattern) -> f64 {
         let mut end = 4f64.max(p.bars.unwrap_or(0.0) * self.sig);
@@ -459,4 +494,30 @@ pub fn steps_from(s: &str) -> Vec<Step> {
 pub fn note_name(p: i32) -> String {
     const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     format!("{}{}", N[p.rem_euclid(12) as usize], p.div_euclid(12))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_pattern_comes_apart_and_plays_the_same() {
+        for below in [true, false] {
+            let mut d = Song::starter("t", 120.0);
+            let (a, b) = (d.patterns[1].id.clone(), d.patterns[0].id.clone());
+            for (p, at, t) in [(&a, 0.0, 0), (&a, 8.0, 0), (&b, 0.0, 1), (&a, 4.0, 2)] { d.place_pattern(p, at, t); }
+            d.playlist.tracks[1].name = "Mine".into();
+            d.current_pattern = a.clone();
+            d.mode = "song".into();
+            let what = |d: &Song| { let mut v: Vec<(i64, u32)> = crate::plan::events(d).iter().map(|e| ((e.beat * 96.0) as i64, e.ch)).collect(); v.sort_unstable(); v };
+            let before = what(&d);
+            let ids = d.split_pattern(&a, below);
+            assert_eq!(ids.len(), 4);
+            assert_eq!(what(&d), before);
+            assert!(d.pattern(&a).is_none() && d.current_pattern == ids[0]);
+            // every clip of a track belongs to one pattern, and nothing lies on top of anything
+            for (i, x) in d.playlist.clips.iter().enumerate() { for y in &d.playlist.clips[i + 1..] { assert!(x.track != y.track || x.start >= y.start + y.len || y.start >= x.start + x.len, "{below}"); } }
+            let other = d.playlist.clips.iter().find(|c| c.target == b).unwrap();
+            assert_eq!(d.playlist.tracks[other.track].name, "Mine");
+        }
+    }
 }
