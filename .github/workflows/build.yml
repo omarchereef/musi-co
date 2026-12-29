@@ -77,6 +77,10 @@ jobs:
         if: ${{ !cancelled() && steps.card.outcome == 'success' }}
         timeout-minutes: 3
         run: cargo test --release -p musico -- --ignored --nocapture asio_sound
+      - name: Send to other programs through the cable
+        if: ${{ !cancelled() && steps.card.outcome == 'success' }}
+        timeout-minutes: 3
+        run: cargo test --release -p musico -- --ignored --nocapture other_programs
       - name: Build
         run: cargo build --release -p musico
       # the plugins of DPF run on Windows too: load them, play them, save them, end one by force

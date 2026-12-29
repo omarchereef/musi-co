@@ -41,6 +41,7 @@ pub struct Export { rx: mpsc::Receiver<Result<(PathBuf, Vec<String>, Option<musi
 pub struct App {
     pub ctx: Context, pub dirs: Dirs, pub set: Settings, pub doc: Doc, pub bank: Bank, pub audio: Audio, pub want: Want, pub lists: Lists,
     pub vst: crate::vst::Host, pub shown: HashSet<String>, pub remote: Option<Remote>, pub planner: Planner, pub sr: f32, pub device: String, pub buffer: u32, pub mic: Option<String>, pub trouble: Option<String>,
+    pub sent: Option<String>, pub send_trouble: Option<String>, pub sent_levels: [f32; 2],
     synced: (u64, u64), sync_at: Instant, kept: Instant, changed: Option<Instant>,
     pub wins: Wins, pub browser: crate::browser::Browser, pub roll: crate::piano::Roll, pub list: crate::playlist::List, pub rack: crate::rack::Rack,
     pub ch: String, pub ins: usize, pub tool: Tool, pub snap: usize, pub typing: bool, pub octave: i32, pub metro: bool, pub copilot: usize, pub pane: &'static str, pub mic_check: Option<Instant>,
@@ -75,7 +76,7 @@ impl App {
             // not even a folder can be made: work in a temporary one, and say so
             .unwrap_or_else(|| Doc::create(&Dirs { own: std::env::temp_dir().join("Musi-Co"), old: dirs.old.clone() }, Song::with_drums("Untitled", 130.0)).expect("a temporary folder"));
         let want = Want { asio: set.get("driver") == "asio", out: set.get(if set.get("driver") == "asio" { "asio" } else { "out" }).into(), mic_on: set.flag("mic_on"), mic: set.get("mic").into(),
-            pick: match set.get("mic_in") { "2" => Pick::Second, "1+2" => Pick::Both, _ => Pick::First }, rate: set.num("rate").unwrap_or(0.0) as u32, buffer: set.num("buffer").unwrap_or(0.0) as u32 };
+            pick: match set.get("mic_in") { "2" => Pick::Second, "1+2" => Pick::Both, _ => Pick::First }, rate: set.num("rate").unwrap_or(0.0) as u32, buffer: set.num("buffer").unwrap_or(0.0) as u32, send_on: set.flag("send_on"), send: set.get("send_to").into() };
         let wake = { let c = ctx.clone(); move || c.request_repaint() };
         let audio = Audio::start(wake);
         audio.open(want.clone());
@@ -86,7 +87,7 @@ impl App {
         let midi = { let c = ctx.clone(); crate::midi::Midi::start(set.get("looper_pads"), move || c.request_repaint()) };
         let agents = { let c = ctx.clone(); crate::mcp::Agents::start(&dirs, move || c.request_repaint()) };
         let ctx2 = ctx.clone();
-        let mut a = App { vst, shown: HashSet::new(), ctx, bank: Bank::new(), audio, want, lists: Lists::default(), remote: None, planner: Planner::new(48000.0), sr: 48000.0, device: "Starting…".into(), buffer: 0, mic: None, trouble: None,
+        let mut a = App { vst, shown: HashSet::new(), ctx, bank: Bank::new(), audio, want, lists: Lists::default(), remote: None, planner: Planner::new(48000.0), sr: 48000.0, device: "Starting…".into(), buffer: 0, mic: None, trouble: None, sent: None, send_trouble: None, sent_levels: [0.0; 2],
             synced: (0, 0), sync_at: Instant::now(), kept: Instant::now(), changed: None, wins, browser: crate::browser::Browser::new(&ctx2, &dirs, &set), roll: Default::default(), list: Default::default(), rack: Default::default(),
             ch: String::new(), ins: 1, tool: Tool::Draw, snap: set.num("snap").map_or(3, |x| (x as usize).min(SNAPS.len() - 1)), typing: !set.flag("typing_off"), octave: set.num("octave").map_or(4, |x| (x as i32).clamp(0, 8)), metro: set.flag("metronome"), copilot: 0, pane: "General", mic_check: None, held: HashMap::new(), hint: String::new(), hint_at: None, spot: None, arrange: false, toasts, ask: None, rec: None, recording: false, rec_mic: false, rec_since: None, opening: true, inputs: None, in_levels: [0.0; 2], in_peaks: [0.0; 2], rec_notes: HashMap::new(), export: None, projects: Default::default(), voice: crate::voice::Voice::load(dirs.own.join("voicelive.json")), deck: crate::looper::Deck::load(&dirs.own), sounds: crate::sounds::Sounds::new(), agents, assist: Default::default(), update: Default::default(), midi, cloud: Default::default(), pads: Default::default(), shelf: Default::default(), eyes: Default::default(),
             shot_done: Default::default(), cost: vec![], peaks: HashMap::new(), levels: vec![[0.0; 2]; 128], ch_levels: vec![0.0; 128], shot, quitting: false, dirs, set, doc };
@@ -491,6 +492,8 @@ impl App {
                     let rec = o.remote.rec.take().map(|c| Recorder::new(c, move || ctx.request_repaint()));
                     if let Some(old) = std::mem::replace(&mut self.rec, rec) { while let Ok(Ok((p, s, k))) = old.done.recv_timeout(Duration::from_millis(200)) { self.recorded(&p, s, k); } }
                     (self.sr, self.device, self.buffer, self.mic, self.trouble) = (o.sr, o.device, o.buffer, o.mic, o.trouble);
+                    if let Some(e) = &o.send_trouble { self.toasts.push((format!("Other apps do not get the sound. {e}"), true, Instant::now())); }
+                    (self.sent, self.send_trouble) = (o.send, o.send_trouble);
                     self.mic_check = None; (self.opening, self.inputs, self.in_peaks) = (false, Some(o.inputs), [0.0; 2]);
                     let mut was = self.remote.replace(o.remote);
                     if let Some(r) = &mut self.remote { self.midi.wire(r); }
@@ -511,7 +514,10 @@ impl App {
         while let Some(d) = self.rec.as_ref().and_then(|r| r.done.try_recv().ok()) { match d { Ok((p, s, k)) => self.recorded(&p, s, k), Err(e) => self.fail(e) } }
         if let Some(r) = self.export.as_ref().and_then(|e| e.rx.try_recv().ok()) { self.export = None; match r { Ok((f, w, m)) => { if let Some(m) = m { self.assist.made = Some((f.clone(), m)); } self.assist.last = Some(f.clone()); self.say(format!("Exported to {}", f.display())); if !w.is_empty() { self.fail(format!("Exported without some sounds of {}: not everything could be loaded.", w.join(", "))); } } Err(e) if e == "stopped" => self.say("Export stopped"), Err(e) => self.fail(e) } }
     }
-    pub fn monitor(&mut self) { let m = (self.set.flag("monitor") && self.mic.is_some()).then(|| (self.rec_track(), self.set.num("monitor_vol").unwrap_or(1.0) as f32)); self.send(Cmd::Monitor(m)); let g = self.set.num("mic_gain").unwrap_or(0.0); self.send(Cmd::InputGain(10f32.powf(g as f32 / 20.0))); }
+    /// Whether other programs get the microphone too.
+    pub fn sends_voice(&self) -> bool { self.want.mic_on && !self.set.flag("send_no_voice") }
+    pub fn sending(&mut self) { let (g, voice) = (self.set.num("send_vol").unwrap_or(0.0), self.sends_voice()); self.send(Cmd::Send { gain: 10f32.powf(g as f32 / 20.0), voice }); }
+    pub fn monitor(&mut self) { self.sending();  let m = (self.set.flag("monitor") && self.mic.is_some()).then(|| (self.rec_track(), self.set.num("monitor_vol").unwrap_or(1.0) as f32)); self.send(Cmd::Monitor(m)); let g = self.set.num("mic_gain").unwrap_or(0.0); self.send(Cmd::InputGain(10f32.powf(g as f32 / 20.0))); }
 
     /// The theme and the accent that were chosen.
     pub fn dress(&self) { look::set_theme(&self.ctx, if self.set.get("theme").is_empty() { "musico" } else { self.set.get("theme") }, Color32::from_hex(self.set.get("accent")).ok()); }
@@ -539,6 +545,7 @@ impl App {
         self.set.set(if w.asio { "asio" } else { "out" }, w.out.as_str());
         self.set.set("mic_on", w.mic_on); self.set.set("mic", w.mic.as_str());
         self.set.set("mic_in", match w.pick { Pick::First => "1", Pick::Second => "2", Pick::Both => "1+2" });
+        self.set.set("send_on", w.send_on); self.set.set("send_to", w.send.as_str());
         self.set.set("rate", w.rate); self.set.set("buffer", w.buffer);
         self.opening = true;
         self.audio.open(w);
@@ -666,6 +673,8 @@ impl eframe::App for App {
         if let Some(r) = &self.remote {
             let dt = ctx.input(|i| i.stable_dt).min(0.1);
             let fall = 0.0012f32.powf(dt);
+            let p = r.shared.take_sent();
+            for c in 0..2 { self.sent_levels[c] = (self.sent_levels[c] * fall).max(p[c]); }
             for i in 0..self.levels.len() { let p = r.shared.take_peak(i); for c in 0..2 { self.levels[i][c] = (self.levels[i][c] * fall).max(p[c]); } self.ch_levels[i] = (self.ch_levels[i] * fall).max(r.shared.take_channel(i)); }
         }
         if let Some(l) = &self.inputs {
