@@ -636,10 +636,20 @@ mod tests {
         rest(700);
         assert_eq!(owner(x + 30, y + 20), its);
         screen("4-back");
+        // all of it drawn anew: nothing may be missing before
+        unsafe { RedrawWindow(GetAncestor(WindowFromPoint(POINT { x: x + 30, y: y + 20 }), GA_ROOT), std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN); }
+        rest(500);
+        screen("5-redrawn");
         h.close(&id);
         until(10, "closing", || { turn(); h.status(&id, |s, _| !s.window) == Some(true) });
         rest(200);
         assert_ne!(owner(x + 30, y + 20), its);
+        h.open(&id);
+        until(20, "opening again", || { turn(); h.status(&id, |s, _| s.size.is_some()) == Some(true) });
+        h.place(&id, json!({"at": [x, y], "show": true, "clip": [x, y, x + w, y + t], "cuts": []}));
+        rest(1500);
+        assert_eq!(owner(x + 30, y + 20), its);
+        screen("6-again");
         h.finish();
         unsafe { DestroyWindow(main); }
         let _ = std::fs::remove_dir_all(dir);
