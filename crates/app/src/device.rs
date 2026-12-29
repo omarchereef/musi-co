@@ -9,6 +9,14 @@ use musico_core::fx::eq_coefs;
 use musico_core::model::*;
 use serde_json::{Value, json};
 
+/// The place in a window of Musi-Co's where a plugin's own window lies.
+pub struct Embed { id: String, layer: LayerId, rect: Rect, clip: Rect }
+/// The space around a plugin's window.
+const RIM: f32 = 6.0;
+const LINE: f32 = 46.0;
+/// The keys below an instrument.
+const KH: f32 = 76.0;
+
 impl App {
     /// The plugins on this computer: instruments or effects.
     pub fn plugins(&self, inst: bool) -> Vec<crate::vst::Found> { self.vst.scan.lock().unwrap_or_else(|p| p.into_inner()).list.iter().filter(|f| f.inst == inst).cloned().collect() }
@@ -17,9 +25,10 @@ impl App {
     fn plugin_ui(&mut self, ui: &mut Ui, r: Rect, id: &str, name: &str, color: Color32) {
         let t = th();
         #[derive(PartialEq)]
-        enum How { Missing, Starting, Failed(String), On { editor: bool, open: bool } }
+        enum How { Missing, Starting, Failed(String), On { editor: bool } }
         let looking = self.vst.scan.lock().is_ok_and(|s| s.running);
-        let (how, note) = self.vst.status(id, |s, _| (if let Some(e) = &s.error { How::Failed(e.clone()) } else if !s.ready { How::Starting } else { How::On { editor: s.editor, open: s.window } }, s.note.clone())).unwrap_or((if self.vst.is_missing(id) && !looking { How::Missing } else { How::Starting }, None));
+        let (how, note) = self.vst.status(id, |s, _| (if let Some(e) = &s.error { How::Failed(e.clone()) } else if !s.ready { How::Starting } else { How::On { editor: s.editor } }, s.note.clone())).unwrap_or((if self.vst.is_missing(id) && !looking { How::Missing } else { How::Starting }, None));
+        if how == (How::On { editor: true }) { self.vst.open(id); if self.editor_ui(ui, r, id) { return; } }
         let mut c = ui.new_child(UiBuilder::new().max_rect(r));
         c.set_clip_rect(ui.clip_rect().intersect(r));
         c.spacing_mut().item_spacing.y = 8.0;
@@ -30,18 +39,13 @@ impl App {
             ui.label(RichText::new(name).font(head(14.0)).color(color));
             ui.label(RichText::new("VST3").font(mono(9.0)).color(t.dim));
         });
-        // its window comes up by itself the first time, as in FL Studio
-        if !self.shown.contains(id) && let How::On { editor, .. } = how { self.shown.insert(id.into()); if editor { self.vst.open(id); } else { self.vst.ask_params(id); } }
+        if how == (How::On { editor: false }) && self.shown.insert(id.into()) { self.vst.ask_params(id); }
         match how {
             How::Missing => { line(&mut c, "This plugin is not installed on this computer. Install it, then look again. Until then it stays silent in the song.", t.amber); if c.button("Look again").clicked() { self.scan_plugins(); } }
             How::Starting => { line(&mut c, "Starting…", t.muted); ui.ctx().request_repaint_after(std::time::Duration::from_millis(100)); }
             How::Failed(e) => { line(&mut c, &e, t.amber); if c.button("Start it again").clicked() { self.shown.remove(id); self.vst.again(id); } }
-            How::On { editor: true, open } => {
-                let inst = self.doc.song().channel(id).is_some();
-                self.wins.fit(&if inst { Win::Inst(id.into()) } else { Win::Fx(id.into()) }, if inst { 190.0 } else { 110.0 });
-                let b = Button::new(RichText::new(if open { "Close its window" } else { "Open its window" }).color(t.ink)).fill(t.accent).min_size(vec2(170.0, 32.0));
-                if c.add(b).clicked() { if open { self.vst.close(id); } else { self.vst.open(id); } }
-            }
+            // it opened no window, and says why below
+            How::On { editor: true } => if note.is_none() { line(&mut c, "Opening…", t.muted); } else if c.button("Try again").clicked() { self.vst.close(id); },
             How::On { .. } => {
                 let list = self.vst.status(id, |s, _| s.params.iter().map(|p| (p.id, p.name.clone(), p.v, p.def, p.text.clone(), p.steps)).collect::<Vec<_>>()).unwrap_or_default();
                 line(&mut c, "This plugin has no window of its own. These are its settings:", t.muted);
@@ -61,6 +65,65 @@ impl App {
             }
         }
         if let Some(n) = note { line(&mut c, &n, t.amber); }
+    }
+
+    /// The size of a plugin's own window in points, and whether it can have another.
+    fn editor_size(&self, id: &str) -> Option<(Vec2, bool)> { self.vst.status(id, |s, _| s.size.filter(|_| s.window).map(|(w, h)| (vec2(w as f32, h as f32) / self.ctx.pixels_per_point(), s.grow)))? }
+    /// Leaves room for the plugin's own window. False while it has none.
+    fn editor_ui(&mut self, ui: &mut Ui, r: Rect, id: &str) -> bool {
+        let Some((size, grow)) = self.editor_size(id) else { return false };
+        let inst = self.doc.song().channel(id).is_some();
+        let win = if inst { Win::Inst(id.into()) } else { Win::Fx(id.into()) };
+        ui.painter().rect_filled(r, 4, Color32::BLACK);
+        let k = self.ctx.pixels_per_point();
+        let fit = self.vst.take_fit(id);
+        if fit {
+            self.asked.remove(id);
+            self.wins.fit_plugin(&win, size + vec2(RIM, RIM) * 2.0, if inst { LINE + 10.0 + KH } else { 0.0 });
+            self.ctx.request_repaint();
+        } else if grow {
+            // the person changed the size of the window around it
+            let room = ((r.width() * k).round() as i32, (r.height() * k).round() as i32);
+            let off = (r.size() - size).abs() * k;
+            if off.x.max(off.y) > 2.0 && self.asked.get(id) != Some(&room) { self.asked.insert(id.into(), room); self.vst.resize(id, room.0, room.1); }
+        }
+        let mut c = ui.new_child(UiBuilder::new().max_rect(r));
+        c.set_clip_rect(ui.clip_rect().intersect(r));
+        // bars beside it: the plugin would cover the ones that float
+        c.spacing_mut().scroll = style::ScrollStyle::solid();
+        let mut area = ScrollArea::both().id_salt(id).auto_shrink(false);
+        if fit { area = area.scroll_offset(Vec2::ZERO); }
+        // a bar takes room, which would call for the other one too
+        if r.width() > size.x - 1.0 && r.height() > size.y - 1.0 { area = area.scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden); }
+        let o = area.show(&mut c, |ui| {
+            let room = ui.available_size();
+            let all = ui.allocate_exact_size(size.max(room - Vec2::splat(0.5)), Sense::hover()).0;
+            (Rect::from_center_size(all.center(), size), ui.clip_rect())
+        });
+        let (rect, clip) = o.inner;
+        self.embeds.push(Embed { id: id.into(), layer: win.layer(), rect, clip: clip.intersect(o.inner_rect) });
+        true
+    }
+    /// Tells every open plugin where its window is now and what covers it, and closes those whose place is gone.
+    pub fn embeds_frame(&mut self) {
+        let ctx = self.ctx.clone();
+        let k = ctx.pixels_per_point();
+        let px = |r: Rect| [r.left(), r.top(), r.right(), r.bottom()].map(|x| (x * k).round() as i32);
+        let list = std::mem::take(&mut self.embeds);
+        for id in self.vst.opened() {
+            if let Some(e) = list.iter().find(|e| e.id == id) {
+                let (above, modal) = ctx.memory(|m| {
+                    let seen = m.areas().visible_layer_ids();
+                    (m.layer_ids().skip_while(|l| *l != e.layer).skip(1).filter(|l| seen.contains(l)).filter_map(|l| m.area_rect(l.id)).collect::<Vec<_>>(), m.top_modal_layer().is_some())
+                });
+                let cuts: Vec<[i32; 4]> = above.iter().chain(&self.covers).filter(|r| r.intersects(e.clip.intersect(e.rect))).map(|r| px(*r)).collect();
+                // what covers it may be gone in the next frame
+                if !cuts.is_empty() { ctx.request_repaint_after(std::time::Duration::from_millis(50)); }
+                let at = px(e.rect);
+                self.vst.place(&id, json!({"at": [at[0], at[1]], "show": !modal && e.clip.intersect(e.rect).is_positive(), "clip": px(e.clip), "cuts": cuts}));
+            } else if self.wins.is_open(&Win::Inst(id.clone())) || self.wins.is_open(&Win::Fx(id.clone())) { self.vst.place(&id, json!({"show": false})); }
+            else { self.asked.remove(&id); self.vst.close(&id); }
+        }
     }
 
     /// Draws the controls of an instrument or effect, group by group. Returns what was changed.
@@ -210,8 +273,6 @@ impl App {
     }
 
     fn inst_body(&mut self, ui: &mut Ui, head: Rect, body: Rect, c: &Channel, kind: &str, skin: Option<&Skin>) {
-        const KH: f32 = 76.0;
-        const LINE: f32 = 46.0;
         let t = th();
         let id = c.id.as_str();
         let color = if skin.is_some() { t.accent } else { hex(&c.color) };
@@ -221,9 +282,16 @@ impl App {
         let Some(u) = instrument(kind) else {
             if c.kind == "vst" {
                 if self.head_btns(ui, &mut x, head, &[("Piano roll", false)]).is_some() { self.ch = id.into(); self.wins.open(&self.ctx.clone(), Win::Piano); }
-                self.strip_line(ui, line, c, color);
-                self.plugin_ui(ui, Rect::from_min_max(pos2(body.left() + 12.0, line.bottom() + 8.0), pos2(body.right() - 12.0, body.bottom() - KH - 6.0)), id, &c.name, color);
-                self.keys_strip(ui, keys, id);
+                // the plugin's own window comes first: the keys, then the line above it, make room on a small screen
+                let (above, below) = match self.editor_size(id) {
+                    None => (true, true),
+                    Some((_, true)) => (body.height() > 300.0, body.height() > 400.0),
+                    Some((s, false)) => { let free = body.height() - s.y - RIM * 2.0 + 1.0; (free >= LINE + 10.0, free >= LINE + 10.0 + KH) }
+                };
+                if above { self.strip_line(ui, line, c, color); }
+                let r = Rect::from_min_max(pos2(body.left() + RIM, body.top() + if above { LINE + 10.0 } else { 0.0 } + RIM), pos2(body.right() - RIM, body.bottom() - if below { KH } else { 0.0 } - RIM));
+                self.plugin_ui(ui, r, id, &c.name, color);
+                if below { self.keys_strip(ui, keys, id); }
                 return;
             }
             let msg = match c.kind.as_str() { "audio" => "A recording or sound in the playlist. Its level is on its mixer track.", _ => "This version does not know this kind of channel. It stays in the song." };
@@ -384,7 +452,7 @@ impl App {
         let mut x = head.left();
         if self.head_btns(ui, &mut x, head, &[(if f.enabled { "On" } else { "Off" }, f.enabled), ("Reset", false)]).is_some_and(|b| { self.edit(|d| { let f = &mut d.mixer[i].fx[k]; if b == 0 { f.enabled ^= true } else { f.params.clear() } }); true }) { return; }
         if f.kind == "vst" {
-            self.plugin_ui(ui, Rect::from_min_max(body.min + vec2(12.0, 10.0), body.max - vec2(12.0, 8.0)), id, f.label(), t.accent);
+            self.plugin_ui(ui, body.shrink(RIM), id, f.label(), t.accent);
             return;
         }
         let Some(u) = effect(&f.kind) else { put_in(ui.painter(), body, Align::Center, "This effect can't run in this version yet. It stays in the song.", ui_font(13.0), t.muted); return };

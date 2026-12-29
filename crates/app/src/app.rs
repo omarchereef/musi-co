@@ -45,7 +45,7 @@ pub struct App {
     pub wins: Wins, pub browser: crate::browser::Browser, pub roll: crate::piano::Roll, pub list: crate::playlist::List, pub rack: crate::rack::Rack,
     pub ch: String, pub ins: usize, pub tool: Tool, pub snap: usize, pub typing: bool, pub octave: i32, pub metro: bool, pub copilot: usize, pub pane: &'static str, pub mic_check: Option<Instant>,
     pub held: HashMap<Key, (u32, i32)>, pub hint: String, pub hint_at: Option<Rect>, pub spot: Option<(Pos2, crate::menus::Spot, bool)>, pub arrange: bool, pub toasts: Vec<(String, bool, Instant)>, pub ask: Option<Ask>,
-    pub rec: Option<Recorder>, pub recording: bool, rec_mic: bool, pub rec_since: Option<Instant>, pub opening: bool, inputs: Option<Arc<[AtomicU32; 2]>>, pub in_levels: [f32; 2], pub in_peaks: [f32; 2], rec_notes: HashMap<i32, (String, f64, f32)>, pub export: Option<Export>, pub projects: crate::projects::Projects, pub voice: crate::voice::Voice, pub deck: crate::looper::Deck, pub sounds: crate::sounds::Sounds, pub agents: crate::mcp::Agents, pub assist: crate::assist::Assist, pub update: crate::update::Update, pub midi: crate::midi::Midi, pub cloud: crate::cloud::Cloud, pub pads: crate::pads::Pads, pub shelf: crate::shelf::Shelf, pub eyes: crate::viz::Eyes,
+    pub rec: Option<Recorder>, pub recording: bool, rec_mic: bool, pub rec_since: Option<Instant>, pub opening: bool, inputs: Option<Arc<[AtomicU32; 2]>>, pub in_levels: [f32; 2], pub in_peaks: [f32; 2], rec_notes: HashMap<i32, (String, f64, f32)>, pub export: Option<Export>, pub projects: crate::projects::Projects, pub voice: crate::voice::Voice, pub deck: crate::looper::Deck, pub sounds: crate::sounds::Sounds, pub agents: crate::mcp::Agents, pub assist: crate::assist::Assist, pub update: crate::update::Update, pub midi: crate::midi::Midi, pub cloud: crate::cloud::Cloud, pub pads: crate::pads::Pads, pub shelf: crate::shelf::Shelf, pub eyes: crate::viz::Eyes, pub embeds: Vec<crate::device::Embed>, pub asked: HashMap<String, (i32, i32)>, pub covers: Vec<Rect>,
     pub peaks: HashMap<String, Arc<Vec<f32>>>, pub levels: Vec<[f32; 2]>, pub ch_levels: Vec<f32>, pub shot: Option<(PathBuf, u32)>, shot_done: Arc<AtomicBool>, cost: Vec<f32>, pub quitting: bool,
 }
 
@@ -88,9 +88,10 @@ impl App {
         let ctx2 = ctx.clone();
         let mut a = App { vst, shown: HashSet::new(), ctx, bank: Bank::new(), audio, want, lists: Lists::default(), remote: None, planner: Planner::new(48000.0), sr: 48000.0, device: "Starting…".into(), buffer: 0, mic: None, trouble: None,
             synced: (0, 0), sync_at: Instant::now(), kept: Instant::now(), changed: None, wins, browser: crate::browser::Browser::new(&ctx2, &dirs, &set), roll: Default::default(), list: Default::default(), rack: Default::default(),
-            ch: String::new(), ins: 1, tool: Tool::Draw, snap: set.num("snap").map_or(3, |x| (x as usize).min(SNAPS.len() - 1)), typing: !set.flag("typing_off"), octave: set.num("octave").map_or(4, |x| (x as i32).clamp(0, 8)), metro: set.flag("metronome"), copilot: 0, pane: "General", mic_check: None, held: HashMap::new(), hint: String::new(), hint_at: None, spot: None, arrange: false, toasts, ask: None, rec: None, recording: false, rec_mic: false, rec_since: None, opening: true, inputs: None, in_levels: [0.0; 2], in_peaks: [0.0; 2], rec_notes: HashMap::new(), export: None, projects: Default::default(), voice: crate::voice::Voice::load(dirs.own.join("voicelive.json")), deck: crate::looper::Deck::load(&dirs.own), sounds: crate::sounds::Sounds::new(), agents, assist: Default::default(), update: Default::default(), midi, cloud: Default::default(), pads: Default::default(), shelf: Default::default(), eyes: Default::default(),
+            ch: String::new(), ins: 1, tool: Tool::Draw, snap: set.num("snap").map_or(3, |x| (x as usize).min(SNAPS.len() - 1)), typing: !set.flag("typing_off"), octave: set.num("octave").map_or(4, |x| (x as i32).clamp(0, 8)), metro: set.flag("metronome"), copilot: 0, pane: "General", mic_check: None, held: HashMap::new(), hint: String::new(), hint_at: None, spot: None, arrange: false, toasts, ask: None, rec: None, recording: false, rec_mic: false, rec_since: None, opening: true, inputs: None, in_levels: [0.0; 2], in_peaks: [0.0; 2], rec_notes: HashMap::new(), export: None, projects: Default::default(), voice: crate::voice::Voice::load(dirs.own.join("voicelive.json")), deck: crate::looper::Deck::load(&dirs.own), sounds: crate::sounds::Sounds::new(), agents, assist: Default::default(), update: Default::default(), midi, cloud: Default::default(), pads: Default::default(), shelf: Default::default(), eyes: Default::default(), embeds: vec![], asked: HashMap::new(), covers: vec![],
             shot_done: Default::default(), cost: vec![], peaks: HashMap::new(), levels: vec![[0.0; 2]; 128], ch_levels: vec![0.0; 128], shot, quitting: false, dirs, set, doc };
         a.bank.set_fetch(Arc::new(|u: &str, p: &Path| crate::net::file(u, p, |_, _| {})));
+        a.vst.main = crate::top::handle(cc);
         a.opened();
         if a.shot.is_none() && a.ask.is_none() && !a.set.flag("library_hidden") { a.library(); }
         a
@@ -298,6 +299,11 @@ impl App {
 
     fn keyboard(&mut self) {
         let ctx = self.ctx.clone();
+        for (id, key, pressed, repeat) in self.vst.take_keys() {
+            // played over a plugin's own window: that plugin sounds
+            if pressed && self.doc.song().channel(&id).is_some() { self.ch = id; }
+            ctx.input_mut(|i| i.events.push(Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers: Modifiers::NONE }));
+        }
         let evs = ctx.input(|i| i.events.clone());
         let writing = ctx.egui_wants_keyboard_input();
         for e in &evs {
@@ -344,8 +350,10 @@ impl App {
             }
         }
         // the window lost the keyboard: no note may hang
-        if !ctx.input(|i| i.focused) { self.pads_let_go(); }
-        if !ctx.input(|i| i.focused) && !self.held.is_empty() { for (_, (_, p)) in std::mem::take(&mut self.held) { self.key_off(p); } }
+        // (a plugin's window is a part of Musi-Co and passes them on)
+        let away = !ctx.input(|i| i.focused) && !self.vst.in_front();
+        if away { self.pads_let_go(); }
+        if away && !self.held.is_empty() { for (_, (_, p)) in std::mem::take(&mut self.held) { self.key_off(p); } }
     }
     pub fn set_typing(&mut self, on: bool) { self.typing = on; self.set.set("typing_off", !on); }
 
@@ -600,10 +608,12 @@ impl App {
         let t = th();
         self.toasts.retain(|x| x.2.elapsed().as_secs_f32() < if x.1 { 9.0 } else { 3.5 });
         let p = self.ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("toasts")));
+        self.covers.clear();
         let mut y = over.bottom() - 16.0;
         for (s, bad, _) in self.toasts.iter().rev().take(4) {
             let g = p.layout(s.clone(), look::ui_font(13.0), t.text, 460.0);
             let r = Rect::from_min_size(pos2(over.right() - g.size().x - 44.0, y - g.size().y - 20.0), g.size() + vec2(28.0, 20.0));
+            self.covers.push(r);
             p.rect_filled(r, 8, t.panel3); p.rect_stroke(r, 8, Stroke::new(1.0, if *bad { t.accent } else { t.line2 }), StrokeKind::Inside);
             p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 2, if *bad { t.accent } else { t.pulse });
             p.galley(r.min + vec2(16.0, 10.0), g, t.text);
@@ -611,6 +621,7 @@ impl App {
         }
         if let Some(e) = &self.export {
             let r = Rect::from_center_size(over.center(), vec2(320.0, 86.0));
+            self.covers.push(r);
             p.rect_filled(r, 10, t.panel3); p.rect_stroke(r, 10, Stroke::new(1.0, t.line2), StrokeKind::Inside);
             look::put(&p, r.min + vec2(18.0, 16.0), Align2::LEFT_TOP, "Exporting WAV…", look::head(14.0), t.text);
             let b = Rect::from_min_size(r.min + vec2(18.0, 50.0), vec2(284.0, 10.0));
@@ -684,6 +695,7 @@ impl eframe::App for App {
         self.show_hint(ui);
         self.asks();
         self.notes_to_user(rest);
+        self.embeds_frame();
         for f in ctx.input(|i| i.raw.dropped_files.clone()) {
             let song = f.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("musico"));
             // a sound let go over the channel rack becomes a channel, anywhere else a clip

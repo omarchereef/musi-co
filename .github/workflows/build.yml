@@ -99,6 +99,35 @@ jobs:
         shell: pwsh
         run: |
           cargo test --release -p musico -- --ignored --nocapture plugins_play
+      # a plugin's own window as a part of Musi-Co: it opens in its place, and the mouse and keyboard reach it
+      - name: A plugin with a window of its own
+        id: editor
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view -R TheWaveWarden/odin2 --json tagName,assets --jq ".tagName, .assets[].name"
+          gh release download -R TheWaveWarden/odin2 -p "*.exe" -p "*.zip" -D odin2
+          Get-ChildItem odin2 -Filter *.zip | Where-Object Name -Match "win" | ForEach-Object { Expand-Archive $_ odin2\all }
+          $setup = Get-ChildItem odin2 -Filter *.exe -Recurse | Select-Object -First 1
+          if ($setup) { Start-Process -Wait $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" }
+          $at = "$env:CommonProgramFiles\VST3"
+          if (!(Test-Path "$at\Odin2.vst3")) { $at = (Get-ChildItem odin2 -Recurse -Filter Odin2.vst3 | Select-Object -First 1).Directory.FullName }
+          if (!$at) { throw "no Odin2.vst3" }
+          "MUSICO_TEST_EDITOR=$at" | Out-File -Append $env:GITHUB_ENV
+          New-Item -ItemType Directory pictures | Out-Null
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue
+      - name: Use the window of a plugin
+        if: ${{ !cancelled() && steps.editor.outcome == 'success' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          MUSICO_TEST_PICTURES: ${{ runner.temp }}\pictures
+        run: |
+          cargo test --release -p musico -- --ignored --nocapture a_plugin_window
       - name: Start it and take a picture
         continue-on-error: true
         timeout-minutes: 3
@@ -136,6 +165,9 @@ jobs:
           name: Musi-Co
           path: out/
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: window
-          path: ${{ runner.temp }}/window.png
+          path: |
+            ${{ runner.temp }}/window.png
+            ${{ runner.temp }}/pictures/

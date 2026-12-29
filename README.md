@@ -138,6 +138,7 @@ Insert tracks with pan, volume, mute, solo, routing and recording, and **10 FL-s
 
 ### 🔌 VST3 and audio
 - **Your VST3 instruments and effects**, live and in exports. Each plugin runs in a process of its own, so one that crashes does not take your song with it.
+- **Their windows open inside Musi-Co**, in the same window as its own instruments. Turn a knob and hear it at once; the computer keyboard keeps playing notes while you do.
 - **Free plugins** from their official sites, listed in the sound library.
 - **ASIO** with your interface's own driver, or Windows audio; a level meter for each input, monitoring with its own volume, and a mic check.
 

@@ -30,6 +30,14 @@ pub fn frame(cc: &eframe::CreationContext) {
     let _ = cc;
 }
 
+/// Musi-Co's window, as the number Windows knows it by.
+pub fn handle(cc: &eframe::CreationContext) -> i64 {
+    #[cfg(windows)]
+    if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(cc) && let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw() { return w.hwnd.get() as i64; }
+    let _ = cc;
+    0
+}
+
 impl App {
     /// Draws the bar and returns what is left below it.
     pub fn top(&mut self, ui: &mut Ui, all: Rect) -> Rect {
