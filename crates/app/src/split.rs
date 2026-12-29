@@ -20,9 +20,9 @@ struct File { name: &'static str, url: &'static str, size: u64, sha: &'static st
 const RUNTIME: File = File { name: "onnxruntime-1.32.0.zip", url: "https://files.pythonhosted.org/packages/07/ff/c797464da311c580ec477077a5c65d7841599a46c35392b5978c0a5ae9a4/onnxruntime-1.32.0-cp311-cp311-win_amd64.whl", size: 16_695_880, sha: "d7e0c45cc5f456ad7805e6dd256a7662736cda9c2fd17becae194eb3c2f6df72" };
 #[cfg(not(windows))]
 const RUNTIME: File = File { name: "onnxruntime-1.32.0.zip", url: "https://files.pythonhosted.org/packages/1d/46/e6f356c9539d2eed44126de3421a81e217da2ad91b22dc11b379cb1e384f/onnxruntime-1.32.0-cp311-cp311-manylinux_2_28_x86_64.whl", size: 27_773_237, sha: "5a34fc4dfeb5a7b4a74c95dcba1e773d722abda720b474edf1b0c419dc6d163d" };
-/// Hybrid Transformer Demucs by Meta (MIT), in the ONNX form.
-const FOUR: File = File { name: "demucs-4.onnx", url: "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/main/htdemucs_fp16weights.onnx", size: 166_000_000, sha: "" };
-const SIX: File = File { name: "demucs-6.onnx", url: "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/htdemucs_6s_fp16weights.onnx", size: 136_000_000, sha: "" };
+/// Hybrid Transformer Demucs by Meta (MIT), in the ONNX form by StemSplit. A fixed revision, so the files cannot change under us.
+const FOUR: File = File { name: "demucs-4.onnx", url: "https://huggingface.co/StemSplitio/htdemucs-onnx/resolve/d54ed9eb60e258ea82131c6ee14578628816456a/htdemucs_fp16weights.onnx", size: 165_612_636, sha: "d05c269d0178d2a72ad484b10b11dd370193fc923201c3b27a99f848745db70a" };
+const SIX: File = File { name: "demucs-6.onnx", url: "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/49df9b6989cf2150840ea65b0bef77a2e471b678/htdemucs_6s_fp16weights.onnx", size: 136_428_532, sha: "7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869" };
 
 enum Msg { Now(String, f32), Done(Result<Vec<(usize, String, f64)>, String>) }
 struct Job { rx: mpsc::Receiver<Msg>, stop: Arc<AtomicBool>, clip: String, home: PathBuf, how: Place, what: String, part: f32, since: f64 }
