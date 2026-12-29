@@ -191,7 +191,7 @@ impl App {
                 if own && ui.button("Try it").clicked() { self.try_inst(k, p); }
                 if ui.button("Add as a new channel").clicked() { self.add_inst(k, p); }
                 let c = s.channel(&self.ch).filter(|c| own && k != "sampler" && c.kind == "synth");
-                if ui.add_enabled(c.is_some(), Button::new(c.map_or("Load into the selected channel".into(), |c| format!("Load into “{}”", c.name)))).clicked() { let id = self.ch.clone(); self.edit(|d| if let Some(c) = d.channel_mut(&id) { c.play(&k, &p); c.params.clear(); c.name = p.clone(); }); }
+                if ui.add_enabled(c.is_some(), Button::new(c.map_or("Load into the selected channel".into(), |c| format!("Load into “{}”", c.name)))).clicked() { let id = self.ch.clone(); self.edit(|d| if let Some(c) = d.channel_mut(&id) { c.synth = Some(k.clone()); c.preset = Some(p.clone()); c.params.clear(); c.name = p.clone(); }); }
             }
             Leaf::Drag(Drag::Fx(k)) => {
                 header(ui, &row.name);

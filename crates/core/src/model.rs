@@ -22,7 +22,7 @@ pub fn uid() -> String {
     format!("{:08x}", u32::from_le_bytes(b))
 }
 
-/// Marks a song made, or once opened, by a version that raises quiet recorded hits ("Even hits").
+/// Marks a song made, or once opened, by a version that evens out the recorded instruments ("Even level").
 const EVEN: &str = "even_hits";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -266,16 +266,6 @@ impl Insert {
     }
 }
 
-impl Channel {
-    /// Plays this built-in instrument from now on.
-    pub fn play(&mut self, synth: &str, preset: &str) {
-        (self.kind, self.synth, self.preset) = ("synth".into(), Some(synth.into()), Some(preset.into()));
-        if synth == "real" { self.extra.insert("even".into(), true.into()); }
-    }
-    /// Recorded instruments are as loud as each other. Songs of 0.9.0 and before were mixed without this and keep their sound.
-    pub fn even(&self) -> bool { self.extra.get("even").and_then(Value::as_bool).unwrap_or(false) }
-}
-
 impl Fx {
     /// What the person calls it: a plugin's own name, or its label in Musi-Co.
     pub fn label(&self) -> &str {
@@ -335,10 +325,10 @@ impl Song {
         for (n, s) in [("Kick", "Kick"), ("Snare", "Snare"), ("Hi-Hat", "Hat"), ("Clap", "Clap")] { d.add_channel(n, NewChannel::Sampler(&format!("pack:Musi Trap/{s}.wav"))); }
         d
     }
-    /// A song from before "Even hits" keeps its sound: the hits it already has stay as quiet as they were.
-    pub fn keep_old_hits(&mut self) {
+    /// A song from before "Even level" keeps its sound: the recorded instruments it already has stay as loud, note by note, as they were mixed.
+    pub fn keep_old_levels(&mut self) {
         if self.extra.insert(EVEN.into(), Value::Bool(true)).is_some() { return; }
-        for c in &mut self.channels { if c.kind == "synth" && crate::real::of(c).is_some_and(|i| i.kit()) { c.params.entry("even".to_string()).or_insert(0.into()); } }
+        for c in &mut self.channels { if c.kind == "synth" && c.synth.as_deref() == Some("real") { c.params.entry("even".to_string()).or_insert(0.into()); } }
     }
     /// A song with a drum kit and four beats, for the tests.
     pub fn starter(name: &str, bpm: f64) -> Song {
@@ -427,7 +417,7 @@ impl Song {
         };
         match what {
             NewChannel::Sampler(s) => { c.kind = "sampler".into(); c.sample = Some(s.into()); }
-            NewChannel::Synth(s, p) => c.play(s, p),
+            NewChannel::Synth(s, p) => { c.kind = "synth".into(); c.synth = Some(s.into()); c.preset = Some(p.into()); }
             NewChannel::Audio(f) => { c.kind = "audio".into(); c.file = Some(f.into()); }
             NewChannel::Plugin(path, n) => { c.kind = "vst".into(); c.extra = plugin(path, n); }
         }

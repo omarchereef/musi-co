@@ -191,7 +191,7 @@ impl App {
             match (*d).clone() {
                 Drag::Sound(x) => self.edit(|d| if let Some(c) = d.channel_mut(&id) { c.kind = "sampler".into(); c.synth = None; c.preset = None; c.params.clear(); c.name = crate::app::sound_name(&x); c.sample = Some(x); }),
                 Drag::Inst(k, _) if k.starts_with("vst3:") => self.add_inst(&k, ""),
-                Drag::Inst(k, p) if k != "sampler" => self.edit(|d| if let Some(c) = d.channel_mut(&id) { c.play(&k, &p); c.name = p; c.params.clear(); }),
+                Drag::Inst(k, p) if k != "sampler" => self.edit(|d| if let Some(c) = d.channel_mut(&id) { c.kind = "synth".into(); c.synth = Some(k); c.name.clone_from(&p); c.preset = Some(p); c.params.clear(); }),
                 Drag::Fx(k) => self.add_fx(ins, &k),
                 _ => {}
             }

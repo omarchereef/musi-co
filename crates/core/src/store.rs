@@ -38,7 +38,7 @@ fn parse(raw: &[u8]) -> Result<Song, String> {
     if v.get("format").and_then(Value::as_u64) != Some(u64::from(FORMAT)) { return Err("This song was made with a version of Musi-Co that can't be read here.".into()); }
     let mut s: Song = serde_json::from_value(v).map_err(|e| format!("This song is damaged ({e})."))?;
     s.normalize();
-    s.keep_old_hits();
+    s.keep_old_levels();
     Ok(s)
 }
 

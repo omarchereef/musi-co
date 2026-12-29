@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Deserialize)]
-pub struct Zone { /** the key it was recorded at */ pub n: i32, /** how many cents sharp of it the recording is */ #[serde(default)] pub c: f32, /** how much a hit that was recorded very quietly is raised, in dB, unless "Even hits" is off: a peak under -20 dB is brought three quarters of the way there, so soft hits stay softer than hard ones */ #[serde(default)] pub up: f32, /** its file in the library */ pub f: String }
+pub struct Zone { /** the key it was recorded at */ pub n: i32, /** how many cents sharp of it the recording is */ #[serde(default)] pub c: f32, /** its gain in dB, unless "Even level" is off. A hit of a kit with a peak under -20 dB is brought three quarters of the way there, so soft hits stay softer than hard ones. The notes of other instruments are brought to one loudness, near that of the other instruments; at most 6 dB of a rise or fall from the lowest to the highest is kept */ #[serde(default)] pub up: f32, /** its file in the library */ pub f: String }
 #[derive(Deserialize)]
-pub struct Inst { pub id: String, pub label: String, pub family: String, pub glyph: String, src: String, base: String, /** "kit": every key another hit */ kind: String, release: f64, /** decibels that bring it to about the loudness of the others */ #[serde(default)] pub level: f32, pub zones: Vec<Zone> }
+pub struct Inst { pub id: String, pub label: String, pub family: String, pub glyph: String, src: String, base: String, /** "kit": every key another hit */ kind: String, release: f64, pub zones: Vec<Zone> }
 #[derive(Deserialize)]
 struct Raw { sources: HashMap<String, String>, instruments: Vec<Inst> }
 fn raw() -> &'static Raw { static R: OnceLock<Raw> = OnceLock::new(); R.get_or_init(|| serde_json::from_str(include_str!("../data/realinst.json")).expect("realinst.json")) }
@@ -40,7 +40,7 @@ impl Inst {
 pub fn named(src: &str) -> Option<(&'static Inst, usize)> { let (id, k) = src.strip_prefix("real:")?.split_once('/')?; let (i, k) = (find(id)?, k.parse().ok()?); (k < i.zones.len()).then_some((i, k)) }
 
 /// The recordings of one instrument, as the audio thread needs them.
-pub struct Keys { pub kit: bool, /** the gain of each recording with "Even hits" on */ pub up: Vec<f32>, pub zones: Vec<(i32, Option<Arc<Sample>>)> }
+pub struct Keys { pub kit: bool, /** the gain of each recording with "Even level" on */ pub up: Vec<f32>, pub zones: Vec<(i32, Option<Arc<Sample>>)> }
 impl Keys {
     pub fn get(id: &str, get: &dyn Fn(&str) -> Option<Arc<Sample>>) -> Option<Keys> { let i = find(id)?; Some(Keys { kit: i.kit(), up: i.zones.iter().map(|z| 10f32.powf(z.up / 20.0)).collect(), zones: i.zones.iter().enumerate().map(|(k, z)| (z.n, get(&i.sound(k)))).collect() }) }
     /// The gain of the recording made at this key.
@@ -56,7 +56,7 @@ pub fn unit() -> Unit {
     let defs: Vec<Def> = serde_json::from_value(json!([
         {"k": "volume", "label": "Volume", "min": 0, "max": 2, "def": 1, "group": "Sound"},
         {"k": "tone", "label": "Tone", "min": 0, "max": 1, "def": 1, "group": "Sound"},
-        {"k": "even", "label": "Even hits", "kind": "toggle", "def": 1, "group": "Sound"},
+        {"k": "even", "label": "Even level", "kind": "toggle", "def": 1, "group": "Sound"},
         {"k": "velsens", "label": "Velocity", "min": 0, "max": 1, "def": 0.5, "group": "Sound"},
         {"k": "pitch", "label": "Pitch", "min": -24, "max": 24, "def": 0, "step": 1, "unit": "st", "group": "Sound", "bipolar": true},
         {"k": "fine", "label": "Fine", "min": -100, "max": 100, "def": 0, "step": 1, "unit": "ct", "group": "Sound", "bipolar": true},

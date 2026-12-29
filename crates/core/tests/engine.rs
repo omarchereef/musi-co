@@ -40,7 +40,7 @@ fn every_preset_of_every_instrument_sounds_and_ends() {
         s.spawn(move || for (k, p) in part {
             let mut d = one(k, p, 60);
             // the tone is much louder than the recordings it stands for
-            d.channels[0].extra.remove("even");
+            d.channels[0].params.insert("even".into(), json!(0));
             let (l, r) = render(&d, bank, None, SR, 14.0, |_| true).unwrap();
             assert!(l.iter().chain(&r).all(|x| x.is_finite()), "{k}/{p}");
             let peak = l.iter().fold(0f32, |a, x| a.max(x.abs()));
@@ -377,24 +377,28 @@ fn held_notes_repeat_on_the_grid() {
     assert_eq!(hits(&hear(1.0)), 1);
 }
 
-/// New channels with recorded instruments are as loud as each other; channels of older songs stay as they were mixed.
+/// Neighbouring notes of a recorded instrument are as loud as each other in new channels; older songs stay as they were mixed.
 #[test]
-fn recorded_instruments_are_evened_out() {
-    let dir = std::env::temp_dir().join(format!("musico-even-{}", uid()));
-    let i = musico_core::real::find("marimba").unwrap();
-    let quiet: Vec<f32> = (0..24000).map(|i| (i as f32 * 0.05).sin() * 0.02).collect();
-    for k in 0..i.zones.len() { let f = dir.join(i.file(k)); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); musico_core::sample::write_wav(&f, &quiet, None, 48000).unwrap(); }
+fn recorded_notes_are_evened_out() {
+    let dir = std::env::temp_dir().join(format!("musico-notes-{}", uid()));
     let bank = Bank::new();
-    bank.set_roots(musico_core::sample::Roots { song: dir.clone(), data: vec![dir.clone()] });
-    let mut d = Song::new("t", 120.0);
-    let id = d.add_channel("M", NewChannel::Synth("real", &i.label));
-    d.cur_mut().data.entry(id.clone()).or_default().notes.push(Note { s: 0.0, d: 1.0, p: 60, v: 127.0, ..Default::default() });
-    let loud = |d: &Song| musico_core::engine::render(d, &bank, None, 48000.0, 0.0, |_| true).unwrap().0.iter().fold(0f32, |a, x| a.max(x.abs()));
-    let new = loud(&d);
-    d.channel_mut(&id).unwrap().extra.remove("even");
-    let old = loud(&d);
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(old > 0.0 && (20.0 * (new / old).log10() - i.level).abs() < 0.1, "{old} {new}");
+    bank.set_roots(Roots { song: dir.clone(), data: vec![dir.clone()] });
+    bank.set_fetch(std::sync::Arc::new(|_: &str, to: &std::path::Path| {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        musico_core::sample::write_wav(to, &(0..24000).map(|i| (i as f32 * 0.05).sin() * 0.01).collect::<Vec<_>>(), None, 48000)
+    }));
+    let peak = |d: &Song| render(d, &bank, None, SR, 1.0, |_| true).unwrap().0.iter().fold(0f32, |a, x| a.max(x.abs()));
+    let i = musico_core::real::find("vibes").unwrap();
+    for z in [&i.zones[0], &i.zones[3]] {
+        let mut d = one("real", "Vibraphone", z.n);
+        let new = peak(&d);
+        // the same song as an earlier version wrote it
+        d.extra.remove("even_hits");
+        d.keep_old_levels();
+        let old = peak(&d);
+        assert!(old > 0.0 && (20.0 * (new / old).log10() - z.up).abs() < 0.1, "{} {old} {new}", z.n);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
