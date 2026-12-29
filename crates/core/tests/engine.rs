@@ -51,6 +51,21 @@ fn every_preset_of_every_instrument_sounds_and_ends() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A plucked string is in tune on every key, not only where a whole number of samples fits.
+#[test]
+fn strings_are_in_tune_on_every_key() {
+    let bank = Bank::new();
+    for pitch in [40, 55, 62, 67, 73, 79, 84] {
+        let (l, _) = render(&one("pluck", "Oud", pitch), &bank, None, SR, 0.0, |_| true).unwrap();
+        let want = 440.0 * 2f32.powf((pitch - 69) as f32 / 12.0);
+        // how strong a pitch some cents away is in the ringing part
+        let x = &l[9600..38400];
+        let at = |c: f32| { let w = std::f32::consts::TAU * want * 2f32.powf(c / 1200.0) / SR; let (mut a, mut b) = (0f64, 0f64); for (i, x) in x.iter().enumerate() { let h = 0.5 - 0.5 * (i as f32 / 28800.0 * std::f32::consts::TAU).cos(); let p = f64::from(w) * i as f64; a += f64::from(x * h) * p.cos(); b += f64::from(x * h) * p.sin(); } a.hypot(b) };
+        let best: i32 = (-40..=40).max_by(|a, b| at(*a as f32).total_cmp(&at(*b as f32))).unwrap();
+        assert!(best.abs() <= 3, "{pitch} is {best} cents off");
+    }
+}
+
 #[test]
 fn notes_are_in_tune() {
     let bank = Bank::new();

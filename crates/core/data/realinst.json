@@ -716,7 +716,7 @@
 "f": "Woodwinds/Clarinet/susLong/DCClar_susLong_D5_v2_rr1_sum.wav"
 },
 {
-"n": 90,
+"n": 89,
 "f": "Woodwinds/Clarinet/susLong/DCClar_susLong_F#5_v2_rr1_sum.wav"
 }
 ]
@@ -2002,6 +2002,7 @@
 },
 {
 "n": 61,
+"c": 45,
 "f": "Chordophones/Zithers/Dan Tranh/Normal/C#3_f_1.wav"
 },
 {

@@ -176,7 +176,12 @@ fn load(src: &str, roots: &Roots, fetch: Option<&Fetch>) -> Result<Sample, Strin
         let (Some(f), Some(d)) = (fetch, roots.data.first()) else { return Err(format!("{} is not on this computer", i.label)) };
         f(&i.url(k), &d.join(i.file(k)))?;
     }
-    if let Some(f) = file_of(src, roots) { return decode(&f); }
+    if let Some(f) = file_of(src, roots) {
+        let mut s = decode(&f)?;
+        // a recording that is out of tune is read a little slower or faster
+        if let Some((i, k)) = crate::real::named(src) { s.sr *= 2f32.powf(-i.zones[k].c / 1200.0); }
+        return Ok(s);
+    }
     if let Some((pack, name)) = src.strip_prefix("pack:").and_then(|p| p.split_once('/')) {
         if let Some(s) = crate::packs::make(pack, name.strip_suffix(".wav").unwrap_or(name)) { return Ok(s); }
     }

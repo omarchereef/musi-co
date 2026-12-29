@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 #[derive(Deserialize)]
-pub struct Zone { /** the key it was recorded at */ pub n: i32, /** its file in the library */ pub f: String }
+pub struct Zone { /** the key it was recorded at */ pub n: i32, /** how many cents sharp of it the recording is */ #[serde(default)] pub c: f32, /** its file in the library */ pub f: String }
 #[derive(Deserialize)]
 pub struct Inst { pub id: String, pub label: String, pub family: String, pub glyph: String, src: String, base: String, /** "kit": every key another hit */ kind: String, release: f64, /** decibels that bring it to about the loudness of the others */ #[serde(default)] pub level: f32, pub zones: Vec<Zone> }
 #[derive(Deserialize)]
