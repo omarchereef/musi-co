@@ -79,7 +79,8 @@ impl Planner {
             let kind = match c.kind.as_str() { "sampler" => Some(Kind::Sampler), "synth" => c.synth.as_deref().and_then(Kind::named), _ => None };
             let patch = kind.map(|kd| {
                 let u = instrument(if kd == Kind::Sampler { "sampler" } else { c.synth.as_deref().unwrap_or("") });
-                let p = u.map(|u| resolve(u, c.preset.as_deref(), &c.params)).unwrap_or_default();
+                let mut p = u.map(|u| resolve(u, c.preset.as_deref(), &c.params)).unwrap_or_default();
+                if kd == Kind::Real && c.even() && let Some(i) = crate::real::find(crate::defs::text(&p, "lib")) { let v = f64::from(num(&p, "volume") * crate::dsp::db(i.level)); p.insert("volume".into(), v.into()); }
                 let keys = if kd == Kind::Real { crate::real::Keys::get(crate::defs::text(&p, "lib"), get) } else { None };
                 Patch { keys, ..Patch::new(kd, p, c.root, if kd == Kind::Sampler { c.sample.as_deref().and_then(get) } else { None }) }
             });

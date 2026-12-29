@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 #[derive(Deserialize)]
 pub struct Zone { /** the key it was recorded at */ pub n: i32, /** its file in the library */ pub f: String }
 #[derive(Deserialize)]
-pub struct Inst { pub id: String, pub label: String, pub family: String, pub glyph: String, src: String, base: String, /** "kit": every key another hit */ kind: String, release: f64, pub zones: Vec<Zone> }
+pub struct Inst { pub id: String, pub label: String, pub family: String, pub glyph: String, src: String, base: String, /** "kit": every key another hit */ kind: String, release: f64, /** decibels that bring it to about the loudness of the others */ #[serde(default)] pub level: f32, pub zones: Vec<Zone> }
 #[derive(Deserialize)]
 struct Raw { sources: HashMap<String, String>, instruments: Vec<Inst> }
 fn raw() -> &'static Raw { static R: OnceLock<Raw> = OnceLock::new(); R.get_or_init(|| serde_json::from_str(include_str!("../data/realinst.json")).expect("realinst.json")) }

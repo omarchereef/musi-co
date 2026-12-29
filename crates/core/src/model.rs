@@ -263,6 +263,16 @@ impl Insert {
     }
 }
 
+impl Channel {
+    /// Plays this built-in instrument from now on.
+    pub fn play(&mut self, synth: &str, preset: &str) {
+        (self.kind, self.synth, self.preset) = ("synth".into(), Some(synth.into()), Some(preset.into()));
+        if synth == "real" { self.extra.insert("even".into(), true.into()); }
+    }
+    /// Recorded instruments are as loud as each other. Songs of 0.9.0 and before were mixed without this and keep their sound.
+    pub fn even(&self) -> bool { self.extra.get("even").and_then(Value::as_bool).unwrap_or(false) }
+}
+
 impl Fx {
     /// What the person calls it: a plugin's own name, or its label in Musi-Co.
     pub fn label(&self) -> &str {
@@ -409,7 +419,7 @@ impl Song {
         };
         match what {
             NewChannel::Sampler(s) => { c.kind = "sampler".into(); c.sample = Some(s.into()); }
-            NewChannel::Synth(s, p) => { c.kind = "synth".into(); c.synth = Some(s.into()); c.preset = Some(p.into()); }
+            NewChannel::Synth(s, p) => c.play(s, p),
             NewChannel::Audio(f) => { c.kind = "audio".into(); c.file = Some(f.into()); }
             NewChannel::Plugin(path, n) => { c.kind = "vst".into(); c.extra = plugin(path, n); }
         }

@@ -38,7 +38,10 @@ fn every_preset_of_every_instrument_sounds_and_ends() {
     std::thread::scope(|s| for part in all.chunks(all.len().div_ceil(4)) {
         let bank = &bank;
         s.spawn(move || for (k, p) in part {
-            let (l, r) = render(&one(k, p, 60), bank, None, SR, 14.0, |_| true).unwrap();
+            let mut d = one(k, p, 60);
+            // the tone is much louder than the recordings it stands for
+            d.channels[0].extra.remove("even");
+            let (l, r) = render(&d, bank, None, SR, 14.0, |_| true).unwrap();
             assert!(l.iter().chain(&r).all(|x| x.is_finite()), "{k}/{p}");
             let peak = l.iter().fold(0f32, |a, x| a.max(x.abs()));
             assert!(peak > 0.01 && peak < 1.0, "{k}/{p} peaks at {peak}");
@@ -357,4 +360,24 @@ fn held_notes_repeat_on_the_grid() {
     r.send(Cmd::Repeat(0.0));
     r.send(Cmd::On { ch: 0, pitch: 60, vel: 110.0 });
     assert_eq!(hits(&hear(1.0)), 1);
+}
+
+/// New channels with recorded instruments are as loud as each other; channels of older songs stay as they were mixed.
+#[test]
+fn recorded_instruments_are_evened_out() {
+    let dir = std::env::temp_dir().join(format!("musico-even-{}", uid()));
+    let i = musico_core::real::find("marimba").unwrap();
+    let quiet: Vec<f32> = (0..24000).map(|i| (i as f32 * 0.05).sin() * 0.02).collect();
+    for k in 0..i.zones.len() { let f = dir.join(i.file(k)); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); musico_core::sample::write_wav(&f, &quiet, None, 48000).unwrap(); }
+    let bank = Bank::new();
+    bank.set_roots(musico_core::sample::Roots { song: dir.clone(), data: vec![dir.clone()] });
+    let mut d = Song::new("t", 120.0);
+    let id = d.add_channel("M", NewChannel::Synth("real", &i.label));
+    d.cur_mut().data.entry(id.clone()).or_default().notes.push(Note { s: 0.0, d: 1.0, p: 60, v: 127.0, ..Default::default() });
+    let loud = |d: &Song| musico_core::engine::render(d, &bank, None, 48000.0, 0.0, |_| true).unwrap().0.iter().fold(0f32, |a, x| a.max(x.abs()));
+    let new = loud(&d);
+    d.channel_mut(&id).unwrap().extra.remove("even");
+    let old = loud(&d);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(old > 0.0 && (20.0 * (new / old).log10() - i.level).abs() < 0.1, "{old} {new}");
 }

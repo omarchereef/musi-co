@@ -158,7 +158,7 @@ impl App {
     }
     fn try_out(&mut self, t: Tile) {
         self.shelf.trial = match &t.drag {
-            Drag::Inst(k, p) if instrument(k).is_some() => { let mut c = Channel { id: TRIAL.into(), name: t.name.clone(), vol: 0.78, root: 60, insert: Some(0), ..Default::default() }; if k == "sampler" { c.kind = "sampler".into(); c.sample = Some("pack:Musi Trap/Kick.wav".into()); } else { c.kind = "synth".into(); c.synth = Some(k.clone()); } c.preset = Some(p.clone()); Some(c) }
+            Drag::Inst(k, p) if instrument(k).is_some() => { let mut c = Channel { id: TRIAL.into(), name: t.name.clone(), vol: 0.78, root: 60, insert: Some(0), ..Default::default() }; if k == "sampler" { c.kind = "sampler".into(); c.sample = Some("pack:Musi Trap/Kick.wav".into()); } else { c.play(k, p); } c.preset = Some(p.clone()); Some(c) }
             _ => None,
         };
         self.shelf.item = Some(t);
