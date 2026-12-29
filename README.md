@@ -48,7 +48,7 @@ Coming from Musi-Co 0.7? It takes the place of the old program, and your songs s
 <p align="center"><img src="docs/piano.webp" width="100%" alt="Piano roll with chords"></p>
 
 ### 🗂️ Project library
-Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. A new song opens empty, ready for your own sounds.
+Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. Tick several songs to delete them together. A new song opens with a kick, a snare, a hi-hat and a clap in the rack.
 
 ### 🎻 Real instruments (recorded, free)
 **32 sampled instruments** recorded from real players: solo violin, violin/viola/cello sections, contrabass, harps, flute, clarinet, oboe, bassoon, **tenor and soprano saxophone**, harmonica, trumpet, horn, trombone, tuba, **clean, jazz and distorted electric guitar**, Steinway grand and upright piano, vibraphone, marimba, dan tranh, **darbuka, bendir (frame drum)**, congas and orchestral percussion. Each downloads once (a few MB) the first time you play it, then works offline. Open them from the F8 picker or **Tools › Sound library**.

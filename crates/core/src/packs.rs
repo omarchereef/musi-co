@@ -248,9 +248,24 @@ pub fn role_label(role: &str) -> &'static str {
     match role { "kick" => "Kick", "snare" => "Snare", "clap" => "Clap", "hat" => "Hat", "ohat" => "Open Hat", "rim" => "Rim", "perc" => "Perc", "shaker" => "Shaker", "tom" => "Tom", "crash" => "Crash", "ride" => "Ride", "doum" => "Doum", "tek" => "Tek", "sak" => "Sak", "chk" => "Chkachek", "bendir" => "Bendir", _ => "Tbal" }
 }
 
+/// Is this the channel for a drum's role? New projects call the hat "Hi-Hat".
+pub fn plays_role(channel: &str, role: &str) -> bool { channel == role_label(role) || (role == "hat" && channel == "Hi-Hat") }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The drums of a new project have their sounds, and a beat template uses them instead of adding the same again.
+    #[test]
+    fn a_new_project_has_four_drums() {
+        let d = crate::model::Song::with_drums("New", 130.0);
+        assert_eq!(d.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Kick", "Snare", "Hi-Hat", "Clap"]);
+        assert!(d.patterns.len() == 1 && d.patterns[0].data.is_empty());
+        for (c, role) in d.channels.iter().zip(["kick", "snare", "hat", "clap"]) {
+            let (pack, sound) = c.sample.as_deref().unwrap().strip_prefix("pack:").unwrap().split_once('/').unwrap();
+            assert!(make(pack, sound.trim_end_matches(".wav")).is_some(), "{}", c.name);
+            assert!(plays_role(&c.name, role) && !plays_role(&c.name, "ohat"), "{}", c.name);
+        }
+    }
     #[test]
     fn every_sound_is_made_and_loud() {
         std::thread::scope(|s| for (p, list) in PACKS { s.spawn(move || for (n, _) in *list {

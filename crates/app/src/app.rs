@@ -71,9 +71,9 @@ impl App {
         let last = Path::new(set.get("last")).to_path_buf();
         let mut toasts = vec![];
         let doc = if set.get("last").is_empty() { None } else { Doc::open(&last).map_err(|e| toasts.push((e, true, Instant::now()))).ok() };
-        let doc = doc.or_else(|| Doc::create(&dirs, Song::new("Untitled", 130.0)).map_err(|e| toasts.push((e, true, Instant::now()))).ok())
+        let doc = doc.or_else(|| Doc::create(&dirs, Song::with_drums("Untitled", 130.0)).map_err(|e| toasts.push((e, true, Instant::now()))).ok())
             // not even a folder can be made: work in a temporary one, and say so
-            .unwrap_or_else(|| Doc::create(&Dirs { own: std::env::temp_dir().join("Musi-Co"), old: dirs.old.clone() }, Song::new("Untitled", 130.0)).expect("a temporary folder"));
+            .unwrap_or_else(|| Doc::create(&Dirs { own: std::env::temp_dir().join("Musi-Co"), old: dirs.old.clone() }, Song::with_drums("Untitled", 130.0)).expect("a temporary folder"));
         let want = Want { asio: set.get("driver") == "asio", out: set.get(if set.get("driver") == "asio" { "asio" } else { "out" }).into(), mic_on: set.flag("mic_on"), mic: set.get("mic").into(),
             pick: match set.get("mic_in") { "2" => Pick::Second, "1+2" => Pick::Both, _ => Pick::First }, rate: set.num("rate").unwrap_or(0.0) as u32, buffer: set.num("buffer").unwrap_or(0.0) as u32 };
         let wake = { let c = ctx.clone(); move || c.request_repaint() };
@@ -315,11 +315,13 @@ impl App {
                 match k {
                     Key::S if m.shift => self.save_file(), Key::S => self.save(), Key::N => self.new_project(), Key::O if m.shift => self.open_file(), Key::O => if self.projects.open { self.projects.open = false; } else { self.library(); }, Key::R if m.shift => { self.open_copilot(2); self.master_wav(); } Key::R => self.wins.toggle(&ctx, Win::Export),
                     Key::Z if m.shift => { self.doc.redo(); } Key::Z => { if !self.doc.undo() { self.say("Nothing to undo"); } } Key::Y => { self.doc.redo(); }
-                    Key::T => self.set_typing(!self.typing), Key::A => self.select_all(), Key::B => self.duplicate(), Key::Q => self.quantize(),
+                    Key::T => self.set_typing(!self.typing), Key::A => if self.projects.open { self.pick_songs(); } else { self.select_all(); }, Key::B => self.duplicate(), Key::Q => self.quantize(),
                     _ => {}
                 }
                 continue;
             }
+            if self.projects.open && k == Key::Delete { self.delete_picked(); }
+            if self.projects.open && k == Key::Escape && self.projects.unpick() { continue; }
             // the library covers the song: its other keys rest
             if self.projects.open && k != Key::Escape { continue; }
             if !m.alt && self.wins.top(&ctx) == Some(Win::Looper) { if *repeat || self.looper_key(k, m.shift) { continue; } }
@@ -359,7 +361,7 @@ impl App {
         self.edit(|d| {
             let rows: Vec<(String, Vec<Step>)> = t.rows.iter().filter_map(|(role, row)| {
                 let name = packs::role_label(role);
-                let ch = d.channels.iter().find(|c| c.kind == "sampler" && c.name == name).map(|c| c.id.clone()).or_else(|| Some(d.add_channel(name, NewChannel::Sampler(&packs::sample_for(role, &t.genre)?))))?;
+                let ch = d.channels.iter().find(|c| c.kind == "sampler" && packs::plays_role(&c.name, role)).map(|c| c.id.clone()).or_else(|| Some(d.add_channel(name, NewChannel::Sampler(&packs::sample_for(role, &t.genre)?))))?;
                 Some((ch, steps_from(row.as_str()?)))
             }).collect();
             let id = d.add_pattern(Some(&t.name));

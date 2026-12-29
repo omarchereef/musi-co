@@ -273,7 +273,7 @@ pub enum NewChannel<'a> {
 }
 
 impl Song {
-    /// A new song: nothing in the rack, and one empty pattern.
+    /// A song with nothing in the rack, and one empty pattern.
     pub fn new(name: &str, bpm: f64) -> Song {
         let mut d = Song {
             format: FORMAT,
@@ -294,6 +294,12 @@ impl Song {
             extra: Map::new(),
         };
         d.current_pattern = d.add_pattern(None);
+        d
+    }
+    /// What a new project starts with: the four basic drums in the rack, and no steps yet.
+    pub fn with_drums(name: &str, bpm: f64) -> Song {
+        let mut d = Song::new(name, bpm);
+        for (n, s) in [("Kick", "Kick"), ("Snare", "Snare"), ("Hi-Hat", "Hat"), ("Clap", "Clap")] { d.add_channel(n, NewChannel::Sampler(&format!("pack:Musi Trap/{s}.wav"))); }
         d
     }
     /// A song with a drum kit and four beats, for the tests.
