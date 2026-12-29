@@ -17,6 +17,8 @@ pub fn name(pitches: &[i32]) -> Option<String> {
     let bass = low.rem_euclid(12);
     let mut best: Option<(i32, i32, usize)> = None;
     for root in 0..12 { if set >> root & 1 == 0 { continue; } for (k, (_, v)) in KINDS.iter().enumerate() {
+        // two notes are a fifth only when the lower one is its root
+        if v.len() == 2 && root != bass { continue; }
         let want = bits(v, root);
         // all of it, or a chord of four or more without its fifth
         let cost = if want == set { 0 } else if v.len() > 3 && want & !(1 << (root + 7).rem_euclid(12)) == set { 3 } else { continue };
@@ -177,7 +179,7 @@ pub fn suit(notes: &[Note], key: Key, from: f64, to: f64, len: f64, turn: u64) -
             // a semitone against a note of the chord hurts
             let rub = (0..12usize).filter(|p| set >> p & 1 == 0 && (set >> ((p + 11) % 12) & 1 == 1)).map(|p| w[p]).sum::<f64>() / all.max(1e-9);
             let flow = last.map_or(if k == 0 { 0.25 } else { 0.0 }, |l| NEXT[l][k] * 0.08 - if l == k { 0.15 } else { 0.0 });
-            hit - 0.4 * rub + flow - if k == 6 || key.minor && k == 1 { 0.3 } else { 0.0 }
+            hit - 0.4 * rub + flow + [0.06, 0.02, 0.0, 0.03, 0.05, 0.05, 0.0][k] - if k == 6 || key.minor && k == 1 { 0.3 } else { 0.0 }
         };
         let mut v: Vec<(usize, f64)> = (0..7).map(|k| (k, score(k) + if turn == 0 { 0.0 } else { d.roll() * 0.4 })).collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));

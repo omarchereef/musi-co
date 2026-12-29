@@ -101,6 +101,8 @@ pub enum Cmd {
     On { ch: u32, pitch: i32, vel: f32 }, Off { ch: u32, pitch: i32 }, Panic,
     Preview(Option<Arc<Sample>>),
     Metronome(bool),
+    /// Notes that are held sound again and again, every so many beats; 0: they do not.
+    Repeat(f64),
     /// Send the microphone to this mixer track, this loud, to hear it (none: not heard).
     Monitor(Option<(usize, f32)>), InputGain(f32),
     Record(bool),
@@ -139,6 +141,8 @@ pub struct Engine {
     preview: Option<(Arc<Sample>, f64, f32)>, old_preview: Option<Arc<Sample>>,
     metro: bool, click: (f32, f32, f32), // phase, step, level
     mic: Consumer<[f32; 2]>, rec: Producer<f32>, recording: bool, monitor: Option<(usize, f32)>, in_gain: f32,
+    /// Every how many beats held notes sound again, the clock while the song stands, and the notes: channel, key, speed.
+    repeat: f64, tick: f64, down: [Option<(u32, i32, f32)>; 16],
     carry: usize, outl: [f32; BLOCK], outr: [f32; BLOCK],
 }
 
@@ -180,7 +184,7 @@ impl Engine {
         let (rp, rc) = RingBuffer::new((sr * 20.0) as usize);
         let shared = Arc::new(Shared::new());
         let bus = (0..BUSES).map(|_| Bus { inl: [0.0; BLOCK], inr: [0.0; BLOCK], clips: [[0.0; BLOCK]; 2], some: false, l: [0.0; BLOCK], r: [0.0; BLOCK], gain: -1.0, pan: 0.0, idle: 0 }).collect();
-        let e = Engine { sr, plan: Box::new(plan), rx, keys, trash: tt, live: None, looper: None, news: np, trial: None, shared: shared.clone(), bus, playing: false, pos: 0.0, len: 4.0, once: false, fresh: false, preview: None, old_preview: None, metro: false, click: (0.0, 0.0, 0.0),
+        let e = Engine { sr, plan: Box::new(plan), rx, keys, trash: tt, live: None, looper: None, news: np, trial: None, shared: shared.clone(), bus, playing: false, pos: 0.0, len: 4.0, once: false, fresh: false, preview: None, old_preview: None, metro: false, click: (0.0, 0.0, 0.0), repeat: 0.0, tick: 0.0, down: [None; 16],
             mic: mc, rec: rp, recording: false, monitor: None, in_gain: 1.0, carry: BLOCK, outl: [0.0; BLOCK], outr: [0.0; BLOCK] };
         (e, Remote { tx, trash: tr, live: nc, shared, rec: Some(rc), mic: Some(mp), keys: Some(kp) })
     }
@@ -211,6 +215,14 @@ impl Engine {
     }
     fn quiet(&mut self) { for c in &mut self.plan.chans { if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.all_off(); } if let Some(v) = c.rt.as_mut().and_then(|r| r.voices.as_mut()) { v.all_off(); } } }
 
+    /// One short note of the repeat, `off` samples into this block.
+    fn again(&mut self, ch: u32, pitch: i32, vel: f32, off: u32) {
+        let dur = Some(((self.repeat * 60.0 / self.plan.bpm * f64::from(self.sr) * 0.85) as u32).max(1));
+        let Some(c) = self.plan.chans.get_mut(ch as usize) else { return };
+        if let (Some(p), Some(v)) = (&c.patch, c.rt.as_mut().and_then(|r| r.voices.as_mut())) { v.note_on(p, pitch, vel, off, dur); }
+        if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.note_on(pitch, vel, off, dur); }
+    }
+
     /// Lets go of the notes a voice holds, on the channel they began on.
     fn release(&mut self) {
         let Some(l) = &self.live else { return };
@@ -226,15 +238,23 @@ impl Engine {
                 Cmd::Play(b) => { self.quiet(); self.pos = b.max(0.0); if self.recording { self.shared.rec_at.store(self.pos.to_bits(), Relaxed); } self.set_len(self.pos); self.playing = true; self.fresh = true; }
                 Cmd::Stop => { self.playing = false; self.quiet(); }
                 Cmd::Seek(b) => { if self.playing { self.quiet(); } self.pos = b.max(0.0); self.set_len(self.pos); self.fresh = true; }
+                Cmd::On { ch, pitch, vel } if self.repeat > 0.0 => {
+                    // the first one at once; the next ones on the grid
+                    if self.down.iter().all(Option::is_none) { self.tick = 0.0; }
+                    if let Some(s) = self.down.iter_mut().find(|s| s.is_none_or(|s| s.0 == ch && s.1 == pitch)) { *s = Some((ch, pitch, vel)); }
+                    self.again(ch, pitch, vel, 0);
+                }
+                Cmd::Repeat(b) => { if b <= 0.0 { self.down = [None; 16]; } self.repeat = b.max(0.0); }
                 Cmd::On { ch, pitch, vel } => if let Some(c) = self.plan.chans.get_mut(ch as usize) {
                     if let (Some(p), Some(v)) = (&c.patch, c.rt.as_mut().and_then(|r| r.voices.as_mut())) { v.note_on(p, pitch, vel, 0, None); }
                     if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.note_on(pitch, vel, 0, None); }
                 },
+                Cmd::Off { ch, pitch } if self.down.iter().flatten().any(|d| d.0 == ch && d.1 == pitch) => for s in &mut self.down { if s.is_some_and(|d| d.0 == ch && d.1 == pitch) { *s = None; } },
                 Cmd::Off { ch, pitch } => if let Some(c) = self.plan.chans.get_mut(ch as usize) {
                     if let (Some(p), Some(v)) = (&c.patch, c.rt.as_mut().and_then(|r| r.voices.as_mut())) { v.note_off(p, pitch); }
                     if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.note_off(pitch); }
                 },
-                Cmd::Panic => self.quiet(),
+                Cmd::Panic => { self.down = [None; 16]; self.quiet(); }
                 Cmd::Preview(s) => { self.old_preview = None; self.old_preview = std::mem::replace(&mut self.preview, s.map(|s| (s, 0.0, 1.0))).map(|p| p.0); }
                 Cmd::Metronome(on) => self.metro = on,
                 Cmd::Monitor(m) => self.monitor = m,
@@ -323,6 +343,13 @@ impl Engine {
 
         // notes and audio clips that fall in this block
         let bps = self.plan.bpm / 60.0 / f64::from(sr); // beats per sample
+        if self.repeat > 0.0 && self.down.iter().any(Option::is_some) {
+            let x0 = if self.playing { self.pos } else { self.tick };
+            let next = (x0 / self.repeat - 1e-9).ceil() * self.repeat;
+            // the first press has sounded already
+            if next < x0 + N as f64 * bps && (self.playing || next > 0.0) { let off = ((next - x0).max(0.0) / bps) as u32; for (ch, p, v) in self.down.into_iter().flatten() { self.again(ch, p, v, off.min(N as u32 - 1)); } }
+            self.tick += N as f64 * bps;
+        }
         if self.playing {
             let mut at = 0usize;
             while at < N {

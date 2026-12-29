@@ -91,6 +91,7 @@ impl App {
         let mut next = |w: f32| { let r = Rect::from_min_size(pos2(x, cy - 13.0), vec2(w, 26.0)); if r.right() > end { return None; } x += w + 5.0; Some(r) };
         if let Some(r) = next(32.0) && icon_btn(ui, r, "met", "metronome", self.metro, "Metronome").clicked() { self.metro ^= true; let m = self.metro; self.send(Cmd::Metronome(m)); }
         if let Some(r) = next(32.0) && icon_btn(ui, r, "typ", "keyboard", self.typing, "Play notes with the computer's keys (Ctrl+T)").clicked() { self.set_typing(!self.typing); }
+        if let Some(r) = next(32.0) && icon_btn(ui, r, "rep", "loop", self.repeat, "Note repeat: a key or pad that is held plays again and again, as fast as the grid beside “Snap”").clicked() { self.repeat ^= true; }
         let mic_hint = match &self.mic { Some(m) => format!("Recorder. The microphone is on: {m}"), None => "Recorder. The microphone is off".into() };
         if let Some(r) = next(32.0) && icon_btn(ui, r, "mic", "win:mic", self.wins.is_open(&Win::Recorder), &mic_hint).clicked() { self.toggle(Win::Recorder); }
         if let Some(o) = next(70.0) {
@@ -155,8 +156,9 @@ impl App {
             let at = pos2(info.left() + 10.0, c2 - g.size().y / 2.0);
             let e = at.x + g.size().x + 12.0;
             ui.painter().galley(at, g, t.amber);
-            self.hint_at = Some(Rect::from_min_max(pos2(e, info.top()), info.max - vec2(8.0, 0.0)));
+            self.hint_at = Some(Rect::from_min_max(pos2(e, info.top()), info.max - vec2(if info.width() > 300.0 { 86.0 } else { 8.0 }, 0.0)));
             if ui.interact(info, ui.scope_id().with("song"), Sense::click()).on_hover_text("Double-click to rename the song").double_clicked() { self.rename_song(); }
+            if info.width() > 300.0 { self.chord_badge(ui, Rect::from_min_max(pos2(info.right() - 80.0, info.top() + 3.0), info.max - vec2(3.0, 3.0))); }
         }
         Rect::from_min_max(r2.left_bottom() + vec2(0.0, 1.0), all.max)
     }
@@ -302,6 +304,7 @@ impl App {
             if it(ui, "Export WAV…", "Ctrl+R") { self.wins.open(&self.ctx.clone(), Win::Export); }
             if it(ui, "Master and export…", "Ctrl+Shift+R") { self.open_copilot(2); self.master_wav(); }
             if it(ui, "Add a sound file…", "") && let Some(f) = crate::app::ask_sound() { self.add_sound_file(&f, None); }
+            if it(ui, "Import a MIDI file…", "") && let Some(f) = rfd::FileDialog::new().add_filter("MIDI", &["mid", "midi"]).pick_file() { self.add_midi(&f); }
             ui.separator();
             if it(ui, "Open the song's folder", "") { let f = self.doc.folder.clone(); self.show_folder(&f); }
         });
@@ -310,6 +313,7 @@ impl App {
             if it(ui, "Redo", "Ctrl+Y") { self.doc.redo(); }
             ui.separator();
             if it(ui, "Quantize notes", "Ctrl+Q") { self.quantize(); }
+            if it(ui, "Stamp chords under the notes", "Ctrl+K") { self.stamp_chords(); }
         });
         menu(ui, "ADD", &mut |ui| {
             ui.menu_button("Instrument", |ui| if let Some(k) = inst_menu(ui, &self.plugins(true)) { self.add_inst(&k, ""); });
@@ -321,6 +325,8 @@ impl App {
         });
         menu(ui, "PATTERNS", &mut |ui| {
             if it(ui, "New pattern", "F4") { self.new_pattern(); }
+            if it(ui, "Split by channel…", "") { let id = self.doc.song().current_pattern.clone(); self.split_pattern(&id); }
+            if it(ui, "Chord progressions…", "") { self.wins.open(&ctx, Win::Chords); }
             if it(ui, "Pattern templates…", "") { self.wins.open(&ctx, Win::Beats); }
             ui.menu_button("From a template", |ui| {
                 let mut g: Vec<&str> = vec![];
@@ -429,6 +435,24 @@ pub fn fx_menu(ui: &mut Ui, plugins: &[Found]) -> Option<String> {
         ui.label(RichText::new(g).size(10.5).color(th().dim));
         for (k, u) in defs().effects.iter().filter(|x| x.1.group == g) { if ui.button(&u.label).on_hover_text(&u.about).clicked() { hit = Some(k.clone()); ui.close(); } }
     } plugin_items(ui, plugins, &mut hit); });
+    hit
+}
+
+/// The same list, with a star in front of each: the starred ones come first when an empty slot is clicked.
+pub fn fx_stars(ui: &mut Ui, plugins: &[Found], liked: &mut Vec<String>) -> Option<String> {
+    let mut hit = None;
+    let mut groups: Vec<&str> = vec![];
+    for (_, u) in &defs().effects { if !groups.contains(&u.group.as_str()) { groups.push(&u.group); } }
+    let mut row = |ui: &mut Ui, k: &str, name: &str, about: &str| { ui.horizontal(|ui| {
+        let on = liked.iter().any(|x| x == k);
+        if ui.add(Button::new(RichText::new(if on { "★" } else { "☆" }).color(if on { hex("#F2D94E") } else { th().dim })).frame(false)).on_hover_text("Favourite").clicked() { if on { liked.retain(|x| x != k); } else { liked.push(k.into()); } }
+        if ui.button(name).on_hover_text(about).clicked() { hit = Some(k.to_string()); ui.close(); }
+    }); };
+    ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+        for g in groups { ui.label(RichText::new(g).size(10.5).color(th().dim)); for (k, u) in defs().effects.iter().filter(|x| x.1.group == g) { row(ui, k, &u.label, &u.about); } }
+        if !plugins.is_empty() { ui.label(RichText::new("VST3 plugins").size(10.5).color(th().dim)); }
+        for f in plugins { row(ui, &f.key(), &f.name, &f.vendor); }
+    });
     hit
 }
 

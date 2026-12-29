@@ -199,7 +199,7 @@ impl App {
                 if ui.button(format!("Add to {}", s.mixer.get(n).map_or("the mixer", |m| m.name.as_str()))).clicked() { self.add_fx(n, k); }
                 if n != 0 && ui.button("Add to the master").clicked() { self.add_fx(0, k); }
             }
-            Leaf::Drag(Drag::Pattern(_)) | Leaf::Do(_) => { header(ui, &row.name); if ui.button("Open").clicked() && let Leaf::Do(k) = leaf { self.browser_do(*k); } }
+            Leaf::Drag(Drag::Pattern(_) | Drag::Slot(..)) | Leaf::Do(_) => { header(ui, &row.name); if ui.button("Open").clicked() && let Leaf::Do(k) = leaf { self.browser_do(*k); } }
         }
     }
     fn browser_do(&mut self, k: u8) { match k { 0 => self.open_sounds(), 1 => self.add_sound_folder(), 2 => { let d = self.doc.folder.join("exports"); self.show_folder(&d); } 3 => self.open_cloud(), 4 => self.open_copilot(1), _ => self.open_agents() } }
@@ -274,7 +274,7 @@ impl App {
     pub fn drag_label(&self) {
         let t = th();
         if let (Some(d), Some(p)) = (DragAndDrop::payload::<Drag>(&self.ctx), self.ctx.pointer_latest_pos()) {
-            let n = match &*d { Drag::Sound(s) => sound_name(s), Drag::Inst(k, p) => crate::vst::unkey(k).map_or_else(|| p.clone(), |x| x.0.into()), Drag::Fx(k) => crate::app::new_fx(k).label().to_string(), Drag::Pattern(id) => self.doc.song().pattern(id).map(|p| p.name.clone()).unwrap_or_default() };
+            let n = match &*d { Drag::Sound(s) => sound_name(s), Drag::Inst(k, p) => crate::vst::unkey(k).map_or_else(|| p.clone(), |x| x.0.into()), Drag::Fx(k) => crate::app::new_fx(k).label().to_string(), Drag::Pattern(id) => self.doc.song().pattern(id).map(|p| p.name.clone()).unwrap_or_default(), Drag::Slot(i, k) => self.doc.song().mixer.get(*i).and_then(|m| m.fx.get(*k)).map(|f| f.label().to_string()).unwrap_or_default() };
             let pt = self.ctx.layer_painter(LayerId::new(Order::Tooltip, Id::unique("drag")));
             let g = pt.layout_no_wrap(n, bold(12.0), t.ink);
             let r = Rect::from_min_size(p + vec2(12.0, 8.0), g.size() + vec2(18.0, 10.0));

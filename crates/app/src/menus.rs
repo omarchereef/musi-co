@@ -59,7 +59,7 @@ impl App {
         let (sel, id) = (self.roll.sel.clone(), self.ch.clone());
         self.edit(|d| if let Some(c) = d.cur_mut().data.get_mut(&id) { for (_, n) in c.notes.iter_mut().enumerate().filter(|(i, _)| sel.contains(i)) { f(n); } });
     }
-    fn put_notes(&mut self, v: Vec<Note>) {
+    pub fn put_notes(&mut self, v: Vec<Note>) {
         let (id, k) = (self.ch.clone(), v.len());
         let n = self.edit(|d| { let c = d.cur_mut().data.entry(id).or_default(); let n = c.notes.len(); c.notes.extend(v); n });
         self.roll.sel = (n..n + k).collect();
@@ -67,7 +67,7 @@ impl App {
     fn note_menu(&mut self, ui: &mut Ui) {
         let all = self.notes();
         let Some(first) = self.roll.sel.iter().min().and_then(|i| all.get(*i)).cloned() else { return };
-        header(ui, &if self.roll.sel.len() > 1 { format!("{} notes", self.roll.sel.len()) } else { format!("{} · velocity {:.0}", note_name(first.p), first.v) });
+        header(ui, &if self.roll.sel.len() > 1 { { let p: Vec<i32> = self.roll.sel.iter().filter_map(|i| all.get(*i)).map(|n| n.p).collect(); format!("{} notes{}", p.len(), musico_core::chords::name(&p).map(|c| format!(" · {c}")).unwrap_or_default()) } } else { format!("{} · velocity {:.0}", note_name(first.p), first.v) });
         if item(ui, "Velocity…", "") { self.ask = Some(Ask::Name("Velocity (1 to 127)".into(), format!("{:.0}", first.v), Box::new(|a, s| match s.parse::<f32>() { Ok(v) if (1.0..=127.0).contains(&v) => a.on_notes(|n| n.v = v), _ => a.fail("The velocity is a number from 1 to 127.") }))); }
         ui.menu_button("Length", |ui| for (l, n) in LENGTHS { if tick(ui, (first.d - l).abs() < 1e-6, n) { self.on_notes(|x| x.d = l); self.roll.len = l; } });
         ui.menu_button("Transpose", |ui| for (k, n) in [(12, "+1 octave"), (7, "+5th"), (1, "+1 semitone"), (-1, "−1 semitone"), (-7, "−5th"), (-12, "−1 octave")] { if ui.button(n).clicked() { self.on_notes(|x| x.p = (x.p + k).clamp(0, 127)); } });
@@ -91,6 +91,7 @@ impl App {
             self.put_notes(v.iter().map(|k| Note { s: beat, d, p: (pitch + k).min(127), v: 100.0, ..Default::default() }).collect());
             for k in v { self.touch((pitch + k).min(127)); }
         } });
+        if item(ui, "Stamp chords under the notes", "Ctrl+K") { self.stamp_chords(); }
         if can(ui, !self.roll.clip.is_empty(), "Paste here", "Ctrl+V") { let mut v = self.roll.clip.clone(); let a = v.iter().map(|n| n.s).fold(f64::MAX, f64::min); for n in &mut v { n.s += beat - a; } self.put_notes(v); }
         if item(ui, "Select all", "Ctrl+A") { self.roll.sel = (0..self.notes().len()).collect(); }
         if item(ui, "Quantize all", "") { self.roll.sel.clear(); self.quantize(); }
@@ -118,6 +119,7 @@ impl App {
             if item(ui, "Rename the pattern…", "") { let t = target.clone(); self.rename("Rename the pattern", &p.name, move |d, n| if let Some(p) = d.pattern_mut(&t) { p.name = n; }); }
             let t = target.clone();
             self.colour_menu(ui, move |d, c| if let Some(p) = d.pattern_mut(&t) { p.color = c; });
+            if item(ui, "Split by channel…", "") { self.split_pattern(&target); }
             if item(ui, "Make unique", "") { self.edit(|d| { let Some(mut p) = d.pattern(&target).cloned() else { return }; p.id = uid(); p.name += " (u)"; if let Some(x) = d.playlist.clips.iter_mut().find(|x| x.id == id) { x.target.clone_from(&p.id); } d.patterns.push(p); }); }
         } else {
             let Some(ch) = s.channel(&c.target) else { return };
@@ -189,6 +191,7 @@ impl App {
         if item(ui, "Rename…", "") { let i = i.clone(); self.rename("Rename the pattern", &p.name, move |d, n| if let Some(p) = d.pattern_mut(&i) { p.name = n; }); }
         { let i = i.clone(); self.colour_menu(ui, move |d, c| if let Some(p) = d.pattern_mut(&i) { p.color = c; }); }
         if item(ui, "Clone", "") { self.go_pattern(id); self.clone_pattern(); }
+        if can(ui, p.data.values().filter(|c| !c.notes.is_empty() || c.steps.iter().any(|s| s.is_on())).count() > 1, "Split by channel…", "") { self.split_pattern(id); }
         ui.separator();
         if can(ui, s.patterns.len() > 1, "Delete", "") { self.delete_pattern(id); }
     }

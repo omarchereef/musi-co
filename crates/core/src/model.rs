@@ -412,6 +412,29 @@ impl Song {
         if self.current_pattern == id { self.current_pattern = self.patterns[0].id.clone(); }
     }
 
+    /// The parts of a MIDI file in a new pattern: a piano or bass for every tune, and drums from the packs. Returns the first channel.
+    pub fn add_midi(&mut self, name: &str, t: crate::midifile::Tune) -> String {
+        let pat = self.add_pattern(Some(name));
+        let end = t.parts.iter().flat_map(|p| &p.notes).map(|n| n.s + n.d).fold(0.0, f64::max);
+        let mut first = None;
+        for p in t.parts {
+            let mut put = |d: &mut Song, id: String, notes: Vec<Note>| { if let Some(x) = d.pattern_mut(&pat) { x.data.entry(id.clone()).or_default().notes = notes; } first.get_or_insert(id); };
+            if p.drums {
+                let mut kit: BTreeMap<&str, Vec<Note>> = BTreeMap::new();
+                for n in p.notes { let k = match n.p { 35 | 36 => "Kick", 37 | 38 | 40 => "Snare", 39 => "Clap", 46 | 51 | 59 => "Hat Open", 49 | 52 | 55 | 57 => "Crash", 41 | 43 | 45 | 47 | 48 | 50 => "Tom Hi", 56 | 75..=77 => "Perc", _ => "Hat" }; kit.entry(k).or_default().push(Note { p: 60, d: n.d.max(0.25), ..n }); }
+                for (k, v) in kit { let id = self.add_channel(k, NewChannel::Sampler(&format!("pack:Musi {}/{k}.wav", if matches!(k, "Crash" | "Tom Hi") { "Rock" } else { "Trap" }))); put(self, id, v); }
+            } else {
+                let mid = p.notes.iter().map(|n| n.p).sum::<i32>() / p.notes.len().max(1) as i32;
+                let id = self.add_channel(&p.name, if mid < 47 { NewChannel::Synth("osc3", "Sub Bass") } else { NewChannel::Synth("keys", "Electric Piano") });
+                put(self, id, p.notes);
+            }
+        }
+        let bars = (end / self.sig - 1e-6).ceil().max(1.0);
+        if let Some(p) = self.pattern_mut(&pat) { p.bars = Some(bars); }
+        self.current_pattern = pat;
+        first.unwrap_or_default()
+    }
+
     /// Takes a pattern apart: a new one for every channel that plays in it. Where it lies in the playlist, the new ones
     /// lie together, each on a track of its own (`below`: right under the first, or else after the last track), and the
     /// first stays where it was. Returns the new patterns.
@@ -519,5 +542,16 @@ mod tests {
             let other = d.playlist.clips.iter().find(|c| c.target == b).unwrap();
             assert_eq!(d.playlist.tracks[other.track].name, "Mine");
         }
+    }
+    #[test]
+    fn a_midi_file_becomes_a_pattern() {
+        let mut d = Song::new("t", 120.0);
+        let n = |s: f64, p: i32| Note { s, d: 0.5, p, v: 100.0, ..Default::default() };
+        let part = |name: &str, drums, notes| crate::midifile::Part { name: name.into(), drums, notes };
+        let first = d.add_midi("Tune", crate::midifile::Tune { bpm: None, parts: vec![part("Lead", false, vec![n(0.0, 72), n(6.0, 74)]), part("Drums", true, vec![n(0.0, 36), n(1.0, 38), n(2.0, 36), n(3.0, 49)])] });
+        assert_eq!(d.channel(&first).unwrap().name, "Lead");
+        assert_eq!((d.cur().name.as_str(), d.pattern_beats(d.cur()), d.cur().data.len()), ("Tune", 8.0, 4));
+        for c in &d.channels { if let Some(s) = &c.sample { let (p, n) = s.trim_start_matches("pack:").split_once('/').unwrap(); assert!(crate::packs::make(p, n.trim_end_matches(".wav")).is_some(), "{s}"); } }
+        assert_eq!(crate::plan::events(&d).len(), 6);
     }
 }

@@ -25,13 +25,13 @@ pub struct Rider {
     key: i32, scale: u16, low: f32, high: f32, speed: f32, steady: f32, response: f32, amount: f32, sibil: f32, octave: bool, glide: f32, human: f32, vib: f32, vib_rate: f32, detune: f32, spread: f32, formant: f32, keep: bool, mode: u8, transpose: f32,
     arp: u8, arp_step: f64, arp_span: u8,
     /** the length of one turn, in samples, and the last turn's middle */ per: f32, mark: f64, voiced: bool, quiet: u32,
-    heard: f32, smooth: f32, held: Option<i32>, wait: u32, last_f: f32, jump: u32,
+    heard: f32, smooth: f32, held: Option<i32>, wait: u32, last_f: f32, jump: u32, leapt: bool,
     v: [Singer; VOICES], ph: f32, seed: u32, wobble: f32, wob_to: f32, clock: f64, beat: f64, out: f32,
 }
 impl Rider {
     pub fn new(sr: f32) -> Rider {
         Rider { sr, ear: Ear::new(sr), b: [vec![0.0; RING], vec![0.0; RING]], t: 0, key: 0, scale: 0xFFF, low: 70.0, high: 1100.0, speed: 0.02, steady: 0.0, response: 0.0, amount: 1.0, sibil: 1.0, octave: true, glide: 0.0, human: 0.0, vib: 0.0, vib_rate: 5.0, detune: 0.0, spread: 0.0, formant: 1.0, keep: true, mode: 0, transpose: 0.0,
-            arp: 0, arp_step: 0.25, arp_span: 1, per: sr * 0.005, mark: 0.0, voiced: false, quiet: 99, heard: 0.0, smooth: 0.0, held: None, wait: 0, last_f: 0.0, jump: 0, v: [SINGER; VOICES], ph: 0.0, seed: 0x1234_5678, wobble: 0.0, wob_to: 0.0, clock: 0.0, beat: 0.0, out: 0.0 }
+            arp: 0, arp_step: 0.25, arp_span: 1, per: sr * 0.005, mark: 0.0, voiced: false, quiet: 99, heard: 0.0, smooth: 0.0, held: None, wait: 0, last_f: 0.0, jump: 0, leapt: false, v: [SINGER; VOICES], ph: 0.0, seed: 0x1234_5678, wobble: 0.0, wob_to: 0.0, clock: 0.0, beat: 0.0, out: 0.0 }
     }
     fn rnd(&mut self) -> f32 { self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (self.seed >> 8) as f32 / 8_388_608.0 - 1.0 }
     fn ok(&self, n: i32) -> bool { self.scale >> (n - self.key).rem_euclid(12) & 1 == 1 }
@@ -50,9 +50,14 @@ impl Rider {
         }
         self.last_f = f; self.per = self.sr / f;
         let m = 69.0 + 12.0 * (f / 440.0).log2();
-        // after silence it starts where the voice does
+        // Correcting is about the way from the voice to the note, so what the voice does by itself goes along: a leap at once,
+        // and small movements such as vibrato the more, the slower the correction is. A new sound starts where the voice is.
+        let by = if self.voiced { m - self.heard } else { m - self.v[0].now };
+        let leap = !self.voiced || by.abs() > 0.8 && self.glide < 0.001;
+        self.v[0].now += if leap { by } else if self.glide < 0.001 { by * (self.speed / 0.15).min(1.0) } else { 0.0 };
+        if leap { self.leapt = true; self.v[0].to = self.v[0].now; if !self.voiced || by.abs() > 3.0 { self.held = None; } }
         self.heard = m;
-        self.smooth = if self.voiced { self.smooth + (m - self.smooth) * (1.0 - self.response * 0.92) } else { m };
+        self.smooth = if self.voiced && !leap { self.smooth + (m - self.smooth) * (1.0 - self.response * 0.92) } else { m };
         self.voiced = true;
     }
     /// The note to lead to. It is not left for a neighbour before the voice has clearly gone there.
@@ -110,8 +115,9 @@ impl Rider {
             s.want = if on { [1.0, 0.72, 0.55, 0.5][count - 1] } else { 0.0 };
             s.pan = if count > 1 { if i == 0 { -self.spread * 0.15 } else { side * self.spread } } else { 0.0 };
             s.off = side * self.detune * 0.5 * more.max(0.4) + choir;
-            if on { s.to = notes[i] as f32 + self.transpose; if s.amp < 0.01 { s.now = s.to; } }
+            if on { s.to = notes[i] as f32 + self.transpose; if s.amp < 0.01 || i > 0 && self.leapt { s.now = s.to; } }
         }
+        self.leapt = false;
     }
 }
 impl Proc for Rider {
@@ -259,5 +265,14 @@ mod tests {
     fn every_mode_holds() {
         let x = voice(180.0, 30_000);
         for m in MODES { for a in ["off", "up", "down", "updown", "random"] { let (l, r) = go(serde_json::json!({"mode": m, "arp": a, "formant": 12, "detune": 50, "spread": 1, "vibrato": 1, "transpose": 12, "arp_span": 3}), &x, None); assert!(l.iter().chain(&r).all(|v| v.is_finite() && v.abs() < 4.0), "{m} {a}"); } }
+    }
+    #[test]
+    fn a_new_phrase_starts_where_the_voice_is() {
+        let u = effect("rider").unwrap();
+        let mut f = Rider::new(48000.0);
+        f.set(&resolve(u, None, &Params::default()), 120.0);
+        let tone = |hz: f32, n: usize| -> Vec<f32> { (0..n).map(|i| { let p = (i as f32 * hz / 48000.0).fract(); (p * 2.0 - 1.0) * 0.4 }).collect() };
+        let mut x = tone(130.8, 24000); x.extend(vec![0.0; 24000]); x.extend(tone(523.3, 24000));
+        for (k, b) in x.chunks(256).enumerate() { let (mut l, mut r) = (b.to_vec(), b.to_vec()); f.run(&mut l, &mut r, &Ctx { when: Default::default(), bpm: 120.0, side: None, keys: None }); let [h, o] = f.look(); if k > 190 && h > 0.0 { assert!((o - h).abs() < 1.5, "{k}: hears {h}, sings {o}"); } }
     }
 }

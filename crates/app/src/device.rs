@@ -69,7 +69,7 @@ impl App {
         let mut out = vec![];
         let mut groups: Vec<&str> = vec![];
         for d in &u.defs { if !groups.contains(&d.group.as_str()) { groups.push(&d.group); } }
-        let wide = |d: &Def| if matches!(d.kind.as_deref(), Some("select" | "engine" | "preset" | "insert")) { 128.0 } else if d.kind.as_deref() == Some("toggle") { 88.0 } else { 64.0 };
+        let wide = |d: &Def| if matches!(d.kind.as_deref(), Some("select" | "engine" | "preset" | "insert" | "channel")) { 128.0 } else if d.kind.as_deref() == Some("toggle") { 88.0 } else { 64.0 };
         let (mut x, mut y, mut rowh) = (r.left(), r.top(), 0f32);
         for g in groups {
             let ds: Vec<&Def> = u.defs.iter().filter(|d| d.group == g).collect();
@@ -132,6 +132,13 @@ impl App {
                 let name = |i: usize| s.mixer.get(i).map_or(String::new(), |m| if i == 0 { "Master".into() } else { format!("{i} · {}", m.name) });
                 label(ui);
                 pick(ui, menu, &d.k, &name(num as usize), || (1..s.mixer.len()).map(name).collect()).map(|i| json!(i + 1))
+            }
+            Some("channel") => {
+                let s = self.song();
+                let list: Vec<&Channel> = s.channels.iter().filter(|c| c.kind != "audio").collect();
+                let id = val.as_str().unwrap_or("");
+                label(ui);
+                pick(ui, menu, &d.k, list.iter().find(|c| c.id == id).map_or("No channel", |c| &c.name), || std::iter::once("No channel".to_string()).chain(list.iter().map(|c| c.name.clone())).collect()).map(|i| json!(if i == 0 { "" } else { &list[i - 1].id }))
             }
             _ => labelled(ui, c, &d.k, num, &Range::of(d), &d.label, color).map(|v| json!(v)),
         }
@@ -389,6 +396,12 @@ impl App {
         }
         let Some(u) = effect(&f.kind) else { put_in(ui.painter(), body, Align::Center, "This effect can't run in this version yet. It stays in the song.", ui_font(13.0), t.muted); return };
         let p = resolve(u, None, &f.params);
+        if !u.presets.is_empty() && head.right() - x > 90.0 {
+            let names: Vec<&String> = u.presets.keys().collect();
+            let now = u.presets.iter().find(|(_, v)| v.as_object() == Some(&f.params)).map_or("Presets", |v| v.0);
+            if let Some(n) = pick(ui, Rect::from_min_max(pos2(x, head.top()), pos2((x + 180.0).min(head.right()), head.bottom())), "fxpre", now, || names.iter().map(|s| s.to_string()).collect()) { let v = u.presets[names[n]].as_object().cloned().unwrap_or_default(); self.edit(|d| d.mixer[i].fx[k].params = v); return; }
+        }
+        if matches!(f.kind.as_str(), "pressure" | "rider") && self.wins.widen(&Win::Fx(id.into()), 760.0) { ui.ctx().request_repaint(); return; }
         let area = Rect::from_min_max(body.min + vec2(10.0, 8.0), body.max - vec2(4.0, 4.0));
         let mut out = vec![];
         let mut mixv = None;
@@ -398,8 +411,11 @@ impl App {
             let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
             put_in(ui.painter(), hr, Align::Min, &u.about, ui_font(11.5), t.muted);
             if f.kind == "eq" { let (r, _) = ui.allocate_exact_size(vec2(w, 118.0), Sense::hover()); eq_curve(ui.painter(), r, &p, self.sr); }
+            if f.kind == "sweet" { out = self.sweet_ui(ui, u, &p, w); self.wins.fit(&Win::Fx(id.into()), ui.min_rect().height() + 18.0); return; }
+            let drawn = self.fx_picture(ui, id, &f.kind, &p, w);
             let (at, _) = ui.allocate_exact_size(vec2(w, 0.0), Sense::hover());
             out = self.controls(ui, Rect::from_min_size(at.min, vec2(w - 72.0, 10.0)), u, &p, t.accent);
+            out.extend(drawn);
             mixv = labelled(ui, Rect::from_min_size(pos2(at.left() + w - 66.0, at.top() + 6.0), vec2(64.0, 74.0)), "mix", f64::from(f.mix), &Range::new(0.0, 1.0, 1.0), "Mix", t.pulse);
             self.wins.fit(&Win::Fx(id.into()), (ui.min_rect().height() + 18.0).max(150.0));
         });

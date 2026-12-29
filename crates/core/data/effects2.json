@@ -428,7 +428,7 @@
    },
    {
     "k": "speed",
-    "label": "Correction speed",
+    "label": "Speed",
     "min": 0,
     "max": 400,
     "def": 30,
