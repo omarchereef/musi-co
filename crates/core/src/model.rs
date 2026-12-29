@@ -201,10 +201,23 @@ pub struct Track {
     pub name: String,
     #[serde(default)]
     pub mute: bool,
+    /// Its height in the playlist, when it was changed by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<f32>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
+/// A point of a curve: beats since the curve began, height from 0 to 1, and how the line to the next point bends (-1 to 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Point {
+    pub t: f64,
+    pub v: f64,
+    #[serde(default)]
+    pub c: f64,
+}
+
+/// A pattern, a sound (its channel), or a curve that turns a knob of an effect: `kind` is "pattern", "audio" or "auto".
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Clip {
     pub id: String,
@@ -215,13 +228,18 @@ pub struct Clip {
     pub target: String,
     pub start: f64,
     pub len: f64,
-    /// Beats for a pattern clip, seconds for an audio clip.
+    /// Beats for a pattern or a curve, seconds for an audio clip.
     #[serde(default)]
     pub off: f64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mute: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dur_sec: Option<f64>,
+    /// Of a curve: the knob it turns, and its points in order.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub param: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<Point>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -350,6 +368,11 @@ impl Song {
             }
         }
         self.playlist.clips.retain(|c| c.start.is_finite() && c.len.is_finite() && c.off.is_finite() && c.len > 0.0 && c.start >= 0.0);
+        for c in &mut self.playlist.clips {
+            c.points.retain(|p| p.t.is_finite() && p.v.is_finite() && p.c.is_finite());
+            for p in &mut c.points { (p.v, p.c) = (p.v.clamp(0.0, 1.0), p.c.clamp(-1.0, 1.0)); }
+            c.points.sort_by(|a, b| a.t.total_cmp(&b.t));
+        }
         let need = self.playlist.clips.iter().map(|c| c.track.min(511) + 1).max().unwrap_or(0).max(1);
         while self.playlist.tracks.len() < need { self.add_track(); }
     }

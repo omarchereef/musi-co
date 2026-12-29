@@ -10,7 +10,7 @@ use musico_core::model::*;
 
 /// The place in a grid that was right-clicked.
 #[derive(Clone)]
-pub enum Spot { Note, Roll(i32, f64), Clip(String), Line(usize, f64) }
+pub enum Spot { Note, Roll(i32, f64), Clip(String), Line(usize, f64), /** a point of a curve in the playlist */ Point(String, usize) }
 
 pub const LENGTHS: [(f64, &str); 6] = [(4.0, "1 bar"), (2.0, "1/2"), (1.0, "1/4"), (0.5, "1/8"), (0.25, "1/16"), (0.125, "1/32")];
 const CHORDS: [(&str, &[i32]); 9] = [("Major", &[0, 4, 7]), ("Minor", &[0, 3, 7]), ("7th", &[0, 4, 7, 10]), ("Major 7th", &[0, 4, 7, 11]), ("Minor 7th", &[0, 3, 7, 10]), ("Sus4", &[0, 5, 7]), ("Power (5th)", &[0, 7, 12]), ("Diminished", &[0, 3, 6]), ("Hijaz (Arabic)", &[0, 1, 4, 7])];
@@ -48,7 +48,7 @@ impl App {
         let mut open = true;
         Popup::new(id, self.ctx.clone(), PopupAnchor::Position(at), LayerId::new(Order::Foreground, id)).kind(PopupKind::Menu).layout(Layout::top_down_justified(Align::Min)).style(containers::menu::menu_style).open_bool(&mut open).show(|ui| {
             ui.set_min_width(200.0);
-            match &spot { Spot::Note => self.note_menu(ui), Spot::Roll(p, b) => self.roll_menu(ui, *p, *b), Spot::Clip(id) => self.clip_menu(ui, id), Spot::Line(k, b) => self.line_menu(ui, *k, *b) }
+            match &spot { Spot::Note => self.note_menu(ui), Spot::Roll(p, b) => self.roll_menu(ui, *p, *b), Spot::Clip(id) => self.clip_menu(ui, id), Spot::Line(k, b) => self.line_menu(ui, *k, *b), Spot::Point(id, i) => self.point_menu(ui, id, *i) }
         });
         if !open { self.spot = None; }
     }
@@ -114,6 +114,7 @@ impl App {
         if c.kind == "pattern" {
             let Some(p) = s.pattern(&c.target) else { return };
             header(ui, &p.name);
+            self.clip_fx_menu(ui, &s, &c);
             if item(ui, "Open in the channel rack", "F6") { self.go_pattern(&c.target); self.wins.open(&ctx, Win::Rack); }
             if item(ui, "Open in the piano roll", "F7") { self.go_pattern(&c.target); self.wins.open(&ctx, Win::Piano); }
             if item(ui, "Rename the pattern…", "") { let t = target.clone(); self.rename("Rename the pattern", &p.name, move |d, n| if let Some(p) = d.pattern_mut(&t) { p.name = n; }); }
@@ -121,9 +122,10 @@ impl App {
             self.colour_menu(ui, move |d, c| if let Some(p) = d.pattern_mut(&t) { p.color = c; });
             if item(ui, "Split by channel…", "") { self.split_pattern(&target); }
             if item(ui, "Make unique", "") { self.edit(|d| { let Some(mut p) = d.pattern(&target).cloned() else { return }; p.id = uid(); p.name += " (u)"; if let Some(x) = d.playlist.clips.iter_mut().find(|x| x.id == id) { x.target.clone_from(&p.id); } d.patterns.push(p); }); }
-        } else {
+        } else if c.kind == "auto" { self.curve_menu(ui, &s, &c); } else {
             let Some(ch) = s.channel(&c.target) else { return };
             header(ui, &ch.name);
+            self.clip_fx_menu(ui, &s, &c);
             if item(ui, "Split into stems…", "") { self.split_open(&id); }
             if item(ui, "Show its mixer track", "F9") { self.ins = ch.insert.unwrap_or(0); self.wins.open(&ctx, Win::Mixer); }
             if item(ui, "Rename…", "") { let t = target.clone(); self.rename("Rename the sound", &ch.name, move |d, n| if let Some(p) = d.channel_mut(&t) { p.name = n; }); }

@@ -53,6 +53,12 @@ Coming from Musi-Co 0.7? It takes the place of the old program, and your songs s
 - **Split into stems**: right-click an audio clip to take it apart into 4 parts (drums, bass, vocals, other) or 6 (guitar and piano too), each on its own playlist and mixer track. It runs on your computer; the model is downloaded once.
 - **Split by channel** (Patterns): one pattern becomes a pattern for each instrument. **Import a MIDI file** (File) brings its tunes and drums in. **Note repeat** plays held notes on the grid.
 
+### 📈 Effects as curves in the playlist
+Right-click a pattern or a sound in the playlist, choose **Add an effect with a curve**, and the effect appears as a curve right under the clip. A reverb comes in where the line rises and leaves where it falls.
+- **Click** to add a point, **drag** to move it, pull the small dot on a line to **bend** it, or draw the whole curve by hand with the **Paint** tool. Ready shapes: rise, fall, dip, a pump on every beat.
+- Drop an effect from the browser on a clip, or right-click a knob of an effect and choose **Shape it in the playlist**. The knob then moves with the song. For VST3 effects, a curve turns their dry/wet amount.
+- Exports follow the curves too. Drag the lower edge of a track's name to make it higher.
+
 ### 🗂️ Project library
 Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. Tick several songs to delete them together. A new song opens with a kick, a snare, a hi-hat and a clap in the rack.
 

@@ -78,7 +78,10 @@ impl Doc {
     pub fn edit<R>(&mut self, f: impl FnOnce(&mut Song) -> R) -> R {
         if !self.gesture { self.remember(); }
         self.rev += 1;
-        f(Arc::make_mut(&mut self.song))
+        let s = Arc::make_mut(&mut self.song);
+        let r = f(s);
+        s.drop_curves();
+        r
     }
     /// A change the person did not make and does not undo.
     pub fn note(&mut self, f: impl FnOnce(&mut Song)) { self.rev += 1; f(Arc::make_mut(&mut self.song)); }

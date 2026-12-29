@@ -34,6 +34,16 @@ pub struct Def {
     pub labels: Vec<String>,
 }
 
+impl Def {
+    /// Where the knob stands for this value, 0 to 1, and back.
+    pub fn to01(&self, v: f64) -> f64 { let v = v.clamp(self.min, self.max); if self.log { (v / self.min).ln() / (self.max / self.min).ln() } else { (v - self.min) / (self.max - self.min) } }
+    pub fn from01(&self, x: f64) -> f64 {
+        let x = x.clamp(0.0, 1.0);
+        let v = if self.log { self.min * (self.max / self.min).powf(x) } else { self.min + (self.max - self.min) * x };
+        match self.step { Some(s) if s > 0.0 => ((v / s).round() * s).clamp(self.min, self.max), _ => v }
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Unit {
     pub label: String,

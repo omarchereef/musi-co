@@ -1,5 +1,6 @@
 //! The song, made ready for the audio thread: every note as an event, every knob resolved, new instruments and effects
 //! already built. The window makes a plan after each change; the audio thread only swaps it in.
+use crate::curve::{Follow, WET};
 use crate::defs::{effect, instrument, num, resolve};
 use crate::engine::ChanRt;
 use crate::fx::{self, Proc};
@@ -36,7 +37,18 @@ impl Delay {
 }
 
 pub struct ChanPlan { pub key: u64, pub patch: Option<Patch>, pub gain: f32, pub pan: f32, pub insert: usize, pub audio_mono: bool, pub late: Delay, pub rt: Option<Box<ChanRt>> }
-pub struct FxPlan { pub key: u64, pub on: bool, pub mix: f32, pub params: Params, pub side: Option<usize>, /** the channel whose keys it follows */ pub keys: Option<usize>, pub late: usize, pub dry: Delay, pub proc: Option<Box<dyn Proc>> }
+pub struct FxPlan { /** the knobs that curves turn */ pub follows: Vec<Follow>, /** how many samples after its time the sound gets here */ pub behind: usize, pub key: u64, pub on: bool, pub mix: f32, pub params: Params, pub side: Option<usize>, /** the channel whose keys it follows */ pub keys: Option<usize>, pub late: usize, pub dry: Delay, pub proc: Option<Box<dyn Proc>> }
+impl FxPlan {
+    /// Turns the knobs to where their curves are at this beat.
+    pub(crate) fn steer(&mut self, beat: f64, bpm: f32) {
+        let mut turned = false;
+        for x in &mut self.follows {
+            let Some(v) = x.step(beat) else { continue };
+            if x.def.k == WET { self.mix = v as f32; } else if let Some(p) = self.params.get_mut(&x.def.k) { *p = v.into(); turned = true; }
+        }
+        if turned && let Some(p) = &mut self.proc { p.set(&self.params, bpm); }
+    }
+}
 pub struct InsPlan { pub fx: Vec<FxPlan>, pub gain: f32, pub pan: f32, pub audible: bool, pub route: usize,
     /// For the audio clips that begin here, and for what goes on to the next track.
     pub clips: Delay, pub late: Delay }
@@ -87,17 +99,20 @@ impl Planner {
                     let (k, sig) = (key(&f.id), format!("vst {}", self.plugs.as_ref().map_or(0, |p| p.rev(&f.id))));
                     let proc = (self.fx.get(&k) != Some(&sig)).then(|| Box::new(PlugFx(self.plugs.as_ref().and_then(|p| p.open(&f.id)))) as Box<dyn Proc>);
                     kf.insert(k, sig);
-                    return Some(FxPlan { key: k, on: f.enabled, mix: f.mix.clamp(0.0, 1.0), params: Params::default(), side: None, keys: None, late: if f.enabled { slow(&f.id) } else { 0 }, dry: Delay::default(), proc });
+                    return Some(FxPlan { follows: d.follows(f), behind: 0, key: k, on: f.enabled, mix: f.mix.clamp(0.0, 1.0), params: Params::default(), side: None, keys: None, late: if f.enabled { slow(&f.id) } else { 0 }, dry: Delay::default(), proc });
                 }
                 let u = effect(&f.kind)?;
-                let params = resolve(u, None, &f.params);
+                let mut params = resolve(u, None, &f.params);
+                let follows = d.follows(f);
+                // as plain numbers, so the audio thread can change them in place
+                for x in follows.iter().filter(|x| x.def.k != WET) { let v = f64::from(num(&params, &x.def.k)); params.insert(x.def.k.clone(), v.into()); }
                 let k = key(&f.id);
                 let sig = fx::rebuild_key(&f.kind, &params);
                 let proc = if self.fx.get(&k) != Some(&sig) { Some(fx::make(&f.kind, &params, self.sr, bpm)?) } else { None };
                 kf.insert(k, sig);
                 let side = (f.kind == "ducker" || f.kind == "pressure" && crate::defs::text(&params, "detector") == "side").then(|| num(&params, "source") as usize).filter(|s| *s < n && *s != i);
                 let keys = (f.kind == "rider").then(|| crate::defs::text(&params, "notes")).filter(|c| !c.is_empty()).and_then(|id| d.channels.iter().position(|c| c.id == id));
-                Some(FxPlan { key: k, on: f.enabled, mix: f.mix.clamp(0.0, 1.0), params, side, keys, late: 0, dry: Delay::default(), proc })
+                Some(FxPlan { follows, behind: 0, key: k, on: f.enabled, mix: f.mix.clamp(0.0, 1.0), params, side, keys, late: 0, dry: Delay::default(), proc })
             }).collect(),
             gain: 10f32.powf(m.vol_db / 20.0), pan: m.pan, audible: !m.mute && (i == 0 || !solo || m.solo), route: m.route.filter(|r| *r != i).unwrap_or(0).min(n - 1), clips: Delay::default(), late: Delay::default(),
         }).collect();
@@ -131,7 +146,8 @@ fn line_up(chans: &mut [ChanPlan], slow: &[usize], ins: &mut [InsPlan], order: &
         m.clips = Delay::new(comes[i]);
         // tracks that feed each other in a circle can't all be on time
         if i != 0 { m.late = Delay::new(comes[to].saturating_sub(goes[i])); }
-        for f in &mut m.fx { f.dry = Delay::new(f.late); }
+        let mut behind = comes[i];
+        for f in &mut m.fx { f.dry = Delay::new(f.late); f.behind = behind; behind += f.late; }
     }
     goes[0]
 }

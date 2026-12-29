@@ -128,6 +128,51 @@ fn playlist_clips_offsets_mutes_and_audio() {
 }
 
 #[test]
+fn a_curve_turns_its_knob_while_the_song_plays() {
+    use musico_core::curve::{WET, shape};
+    let bank = Bank::new();
+    let mut d = one("osc3", "Saw Lead", 60);
+    let (p, ch) = (d.patterns[0].id.clone(), d.channels[0].id.clone());
+    d.cur_mut().data.get_mut(&ch).unwrap().notes[0].d = 4.0;
+    d.place_pattern(&p, 0.0, 0);
+    d.mode = "song".into();
+    // everything below 20 Hz: with the effect fully on, next to nothing is left
+    let mut f = Fx::new("filter");
+    f.params = json!({"type": "lowpass", "freq": 20}).as_object().unwrap().clone();
+    let id = f.id.clone();
+    let i = d.channels[0].insert.unwrap();
+    d.mixer[i].fx.push(f);
+    let go = |d: &Song| { let (l, _) = render(d, &bank, None, SR, 0.0, |_| true).unwrap(); [rms(&l[2400..19200]), rms(&l[76800..93600])] };
+    let shut = go(&d);
+    let mut own = d.clone();
+    own.add_curve(&id, "freq", 0.0, 4.0, shape(1, 4.0, 1.0), None).unwrap();
+    let opens = go(&own);
+    assert!(opens[1] > shut[1] * 10.0 && opens[1] > opens[0] * 3.0, "{shut:?} {opens:?}");
+    d.add_curve(&id, WET, 0.0, 4.0, shape(1, 4.0, 1.0), None).unwrap();
+    let wet = go(&d);
+    assert!(wet[0] > wet[1] * 2.0, "{wet:?}");
+}
+
+#[test]
+fn a_curve_that_jumps_does_not_click() {
+    let bank = Bank::new();
+    let mut d = one("osc3", "Sub Bass", 36);
+    let (p, i) = (d.patterns[0].id.clone(), d.channels[0].insert.unwrap());
+    d.place_pattern(&p, 0.0, 0);
+    d.mode = "song".into();
+    let f = Fx::new("widener");
+    let id = f.id.clone();
+    d.mixer[i].fx.push(f);
+    let steepest = |d: &Song| { let (l, _) = render(d, &bank, None, SR, 0.0, |_| true).unwrap(); l[20000..28000].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max) };
+    let calm = steepest(&d);
+    let pt = |t: f64, v: f64| Point { t, v, c: 0.0 };
+    d.mixer[i].fx[0].kind = "lofi".into();
+    d.mixer[i].fx[0].params = json!({"bits": 16, "rate": 48000, "mix": 1}).as_object().unwrap().clone();
+    d.add_curve(&id, "@mix", 0.0, 4.0, vec![pt(0.0, 0.0), pt(1.0, 0.0), pt(1.0, 1.0), pt(4.0, 1.0)], None).unwrap();
+    assert!(steepest(&d) < calm * 3.0 + 0.01);
+}
+
+#[test]
 fn live_engine_loops_and_takes_changes_while_playing() {
     let bank = Bank::new();
     let mut d = one("keys", "Electric Piano", 60);
