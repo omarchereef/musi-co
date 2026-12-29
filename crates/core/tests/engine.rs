@@ -358,3 +358,36 @@ fn held_notes_repeat_on_the_grid() {
     r.send(Cmd::On { ch: 0, pitch: 60, vel: 110.0 });
     assert_eq!(hits(&hear(1.0)), 1);
 }
+
+#[test]
+fn quiet_recorded_hits_are_raised_but_old_songs_keep_theirs() {
+    let home = std::env::temp_dir().join(format!("musico-even-{}", uid()));
+    let bank = Bank::new();
+    bank.set_roots(Roots { song: home.clone(), data: vec![home.clone()] });
+    bank.set_fetch(std::sync::Arc::new(|_: &str, to: &std::path::Path| {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        musico_core::sample::write_wav(to, &(0..24000).map(|i| (i as f32 * 0.05).sin() * 0.01).collect::<Vec<_>>(), None, 48000)
+    }));
+    let peak = |d: &Song| render(d, &bank, None, SR, 3.0, |_| true).unwrap().0.iter().fold(0f32, |a, x| a.max(x.abs()));
+    // key 48 of the bendir was recorded very quietly, key 50 was not
+    let (soft, hard) = (one("real", "Frame Drum · Bendir", 48), one("real", "Frame Drum · Bendir", 50));
+    let (a, b) = (peak(&soft), peak(&hard));
+    assert!((20.0 * (a / b).log10() - 27.0).abs() < 0.5, "{a} {b}");
+
+    // the same song as an earlier version wrote it, without the mark
+    let dirs = Dirs { own: home.join("own"), old: home.join("old") };
+    let old = dirs.old.join("projects/Old_1");
+    std::fs::create_dir_all(&old).unwrap();
+    let mut v = serde_json::to_value(&soft).unwrap();
+    v.as_object_mut().unwrap().remove("even_hits").unwrap();
+    std::fs::write(old.join("project.json"), v.to_string()).unwrap();
+    let mut doc = Doc::import_old(&dirs, &old).unwrap();
+    assert!((peak(doc.song()) / b - 1.0).abs() < 0.01);
+    // an instrument added to it afterwards is new, and stays so when the song is opened again
+    doc.edit(|d| { d.add_channel("n", NewChannel::Synth("real", "Congas")); });
+    doc.save().unwrap();
+    let again = Doc::open(&doc.folder).unwrap();
+    let even: Vec<_> = again.song().channels.iter().map(|c| c.params.get("even").cloned()).collect();
+    assert_eq!(even, [Some(json!(0)), None]);
+    std::fs::remove_dir_all(home).unwrap();
+}

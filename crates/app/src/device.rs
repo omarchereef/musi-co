@@ -132,10 +132,12 @@ impl App {
         let mut out = vec![];
         let mut groups: Vec<&str> = vec![];
         for d in &u.defs { if !groups.contains(&d.group.as_str()) { groups.push(&d.group); } }
+        // only the recorded drums have hits to even out
+        let shown = |d: &&Def| d.k != "even" || musico_core::real::find(musico_core::defs::text(p, "lib")).is_some_and(|i| i.kit());
         let wide = |d: &Def| if matches!(d.kind.as_deref(), Some("select" | "engine" | "preset" | "insert" | "channel")) { 128.0 } else if d.kind.as_deref() == Some("toggle") { 88.0 } else { 64.0 };
         let (mut x, mut y, mut rowh) = (r.left(), r.top(), 0f32);
         for g in groups {
-            let ds: Vec<&Def> = u.defs.iter().filter(|d| d.group == g).collect();
+            let ds: Vec<&Def> = u.defs.iter().filter(|d| d.group == g).filter(shown).collect();
             let head = if g.is_empty() { 0.0 } else { 18.0 };
             // as wide as its knobs, on as many lines as it takes
             let need: f32 = ds.iter().map(|d| wide(d)).sum::<f32>() + 12.0;

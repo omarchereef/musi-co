@@ -2049,7 +2049,8 @@
 {
 "n": 52,
 "f": "Membranophones/Struck Membranophones/Darbuka/Darbuka_3_hit_vl1_rr1.wav",
-"fixed": 1
+"fixed": 1,
+"up": 2
 },
 {
 "n": 53,
@@ -2069,7 +2070,8 @@
 {
 "n": 56,
 "f": "Membranophones/Struck Membranophones/Darbuka/Darbuka_5_hit_vl1_rr1.wav",
-"fixed": 1
+"fixed": 1,
+"up": 4
 },
 {
 "n": 57,
@@ -2091,12 +2093,14 @@
 {
 "n": 48,
 "f": "Membranophones/Struck Membranophones/Frame Drum/HDrumL_Hand_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 27
 },
 {
 "n": 49,
 "f": "Membranophones/Struck Membranophones/Frame Drum/HDrumL_HitMuted_v2_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 8
 },
 {
 "n": 50,
@@ -2106,7 +2110,8 @@
 {
 "n": 51,
 "f": "Membranophones/Struck Membranophones/Frame Drum/HDrumL_Hit_v2_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 8
 },
 {
 "n": 52,
@@ -2116,12 +2121,14 @@
 {
 "n": 53,
 "f": "Membranophones/Struck Membranophones/Frame Drum/HDrumS_Hand_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 30
 },
 {
 "n": 54,
 "f": "Membranophones/Struck Membranophones/Frame Drum/HDrumS_HitMuted_v2_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 18
 },
 {
 "n": 55,
@@ -2131,7 +2138,8 @@
 {
 "n": 56,
 "f": "Membranophones/Struck Membranophones/Frame Drum/HDrumS_Hit_v2_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 14
 },
 {
 "n": 57,
@@ -2153,7 +2161,8 @@
 {
 "n": 48,
 "f": "Membranophones/Struck Membranophones/Conga/Conga_HitFM_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 5
 },
 {
 "n": 49,
@@ -2163,7 +2172,8 @@
 {
 "n": 50,
 "f": "Membranophones/Struck Membranophones/Conga/Conga_HitN_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 10
 },
 {
 "n": 51,
@@ -2178,7 +2188,8 @@
 {
 "n": 53,
 "f": "Membranophones/Struck Membranophones/Conga/Quinto_HitFM1_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 12
 },
 {
 "n": 54,
@@ -2188,12 +2199,14 @@
 {
 "n": 55,
 "f": "Membranophones/Struck Membranophones/Conga/Quinto_HitN_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 9
 },
 {
 "n": 56,
 "f": "Membranophones/Struck Membranophones/Conga/Quinto_HitN_v2_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 2
 },
 {
 "n": 57,
@@ -2203,12 +2216,14 @@
 {
 "n": 58,
 "f": "Membranophones/Struck Membranophones/Conga/Tumba_HitFM_v2_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 12
 },
 {
 "n": 59,
 "f": "Membranophones/Struck Membranophones/Conga/Tumba_HitFM_v3_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 2
 },
 {
 "n": 60,
@@ -2218,22 +2233,26 @@
 {
 "n": 61,
 "f": "Membranophones/Struck Membranophones/Conga/Tumba_HitN_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 28
 },
 {
 "n": 62,
 "f": "Membranophones/Struck Membranophones/Conga/Tumba_HitN_v2_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 8
 },
 {
 "n": 63,
 "f": "Membranophones/Struck Membranophones/Conga/Tumba_HitN_v3_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 4
 },
 {
 "n": 64,
 "f": "Membranophones/Struck Membranophones/Conga/Tumba_HitN_v4_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 1
 }
 ]
 },
@@ -2250,97 +2269,116 @@
 {
 "n": 48,
 "f": "Percussion/Anvil_Hit1_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 16
 },
 {
 "n": 49,
 "f": "Percussion/BDrumNewhit_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 13
 },
 {
 "n": 50,
 "f": "Percussion/BellTree_Stroke1_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 16
 },
 {
 "n": 51,
 "f": "Percussion/BellTree_Stroke2_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 11
 },
 {
 "n": 52,
 "f": "Percussion/BellTree_Stroke3_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 7
 },
 {
 "n": 53,
 "f": "Percussion/BellTree_Stroke4_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 13
 },
 {
 "n": 54,
 "f": "Percussion/BrakeDrum1_Hammer_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 2
 },
 {
 "n": 55,
 "f": "Percussion/Claves1_Hit_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 13
 },
 {
 "n": 56,
 "f": "Percussion/Conga-HitN_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 10
 },
 {
 "n": 57,
 "f": "Percussion/Conga-Tap1_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 19
 },
 {
 "n": 58,
 "f": "Percussion/Cowbell1_Hit_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 10
 },
 {
 "n": 59,
 "f": "Percussion/Guiro-Fast_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 10
 },
 {
 "n": 60,
 "f": "Percussion/Guiro-Hit_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 14
 },
 {
 "n": 61,
 "f": "Percussion/Guiro-M_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 15
 },
 {
 "n": 62,
 "f": "Percussion/Guiro-Slow_v1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 18
 },
 {
 "n": 63,
 "f": "Percussion/LogDrumHi_MedM_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 6
 },
 {
 "n": 64,
 "f": "Percussion/LogDrumLo_MedM_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 7
 },
 {
 "n": 65,
 "f": "Percussion/Quinto-HitN_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 9
 },
 {
 "n": 66,
 "f": "Percussion/Quinto-Tap1_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 21
 },
 {
 "n": 67,
@@ -2360,12 +2398,14 @@
 {
 "n": 70,
 "f": "Percussion/Snare2-HitNS_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 12
 },
 {
 "n": 71,
 "f": "Percussion/Snare2-HitSN_v1_rr1_Sum.wav",
-"fixed": 1
+"fixed": 1,
+"up": 17
 }
 ]
 }

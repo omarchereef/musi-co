@@ -449,11 +449,12 @@ impl Voices {
             Kind::Real => {
                 let Some((n, s)) = patch.keys.as_ref().and_then(|k| k.pick(pitch)).filter(|k| k.1.l.len() > 1) else { v.on = false; return };
                 let kit = patch.keys.as_ref().is_some_and(|k| k.kit);
+                let up = if g("even") > 0.5 { patch.keys.as_ref().map_or(1.0, |k| k.gain(n)) } else { 1.0 };
                 let semis = if kit { 0.0 } else { pf - n as f32 } + g("pitch") + g("fine") / 100.0;
                 let off = (f64::from(g("start")) * f64::from(s.sr)).min(s.l.len() as f64 * 0.5);
                 v.ply = Player { smp: Some(s.clone()), pos: off, rate: 2f64.powf(f64::from(semis) / 12.0) * f64::from(s.sr) / f64::from(sr), reverse: false, looped: None };
                 if g("tone") < 0.995 { v.filter(Shape::Low, 200.0 * 100f32.powf(g("tone")), 0.5, 0.0, sr); }
-                v.amp = Adsr::new(g("attack").max(0.002), 1.0, 1.0, vel.powf(1.0 + g("velsens") * 1.5) * g("volume"), sr);
+                v.amp = Adsr::new(g("attack").max(0.002), 1.0, 1.0, vel.powf(1.0 + g("velsens") * 1.5) * g("volume") * up, sr);
                 v.rel = if kit { g("release").max(0.6) } else { g("release") };
                 if kit || g("hold") < 0.5 { v.hold = v.hold.map(|_| u32::MAX); }
             }
