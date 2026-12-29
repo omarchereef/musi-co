@@ -18,9 +18,13 @@ use std::time::{Duration, Instant};
 pub enum Pick { #[default] First, Second, Both }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Want { pub asio: bool, pub out: String, pub mic_on: bool, pub mic: String, pub pick: Pick, pub rate: u32, pub buffer: u32 }
+pub struct Want { pub asio: bool, pub out: String, pub mic_on: bool, pub mic: String, pub pick: Pick, pub rate: u32, pub buffer: u32,
+    /// Send the sound to a second device as well, for other programs to listen to; no name: the first virtual cable.
+    pub send_on: bool, pub send: String }
 
 pub struct Opened { pub remote: Remote, pub sr: f32, pub device: String, pub buffer: u32, pub mic: Option<String>, pub trouble: Option<String>, pub silent: bool,
+    /// Where the sound for other programs goes, or why it does not.
+    pub send: Option<String>, pub send_trouble: Option<String>,
     /// The loudest of each input since last asked, before the gain.
     pub inputs: Arc<[AtomicU32; 2]> }
 #[derive(Default, Clone, Debug)]
@@ -107,6 +111,15 @@ pub fn best_asio(names: &[String]) -> Option<&String> {
     names.iter().find(|n| !general.iter().any(|g| n.to_lowercase().contains(g))).or_else(|| names.first())
 }
 
+/// A device whose sound comes out as a microphone in other programs.
+pub fn is_cable(n: &str) -> bool { let n = n.to_lowercase(); ["cable input", "cable output", "cable in ", "cable-", "vb-audio", "voicemeeter", "virtual"].iter().any(|x| n.contains(x)) }
+/// The cable to send through: the plain one before those with many channels.
+pub fn best_cable(outs: &[String]) -> Option<&String> { outs.iter().find(|n| n.to_lowercase().starts_with("cable input")).or_else(|| outs.iter().find(|n| is_cable(n))) }
+/// Whether what goes into one comes out of the other: both ends carry the name of their driver, in brackets.
+fn same_cable(a: &str, b: &str) -> bool { let of = |n: &str| n.split_once('(').map(|x| x.1.to_string()); is_cable(a) && is_cable(b) && of(a).is_some() && of(a) == of(b) }
+/// The other end of a cable: what other programs call their microphone.
+pub fn far_end(n: &str) -> Option<String> { (n.starts_with("CABLE") && n.contains(" Input")).then(|| n.replacen(" Input", " Output", 1)) }
+
 fn empty_engine(sr: f32) -> (Engine, Remote) {
     Engine::new(sr, Planner::new(sr).plan(&Song::new("", 120.0), &Bank::new()))
 }
@@ -119,7 +132,8 @@ fn open(w: &Want, back: &Sender<Msg>) -> Result<(Running, Opened), String> {
         h.devices().map_err(|e| e.to_string())?.find(|d| name(d) == *n).ok_or_else(|| format!("{n} did not start. Another program may be using it."))?
     } else {
         let found = if w.out.is_empty() { None } else { h.output_devices().map_err(|e| e.to_string())?.find(|d| name(d) == w.out) };
-        found.or_else(|| h.default_output_device()).ok_or("There is no sound device.")?
+        // a virtual cable likes to make itself the default when it is installed: nobody would hear anything
+        found.or_else(|| h.default_output_device().filter(|d| !(w.send_on && is_cable(&name(d))))).or_else(|| h.output_devices().ok()?.find(|d| !is_cable(&name(d)))).or_else(|| h.default_output_device()).ok_or("There is no sound device.")?
     };
     let dname = name(&dev);
     let err = |e: cpal::Error| format!("{dname}: {e}");
@@ -143,12 +157,19 @@ fn open(w: &Want, back: &Sender<Msg>) -> Result<(Running, Opened), String> {
                 Err(e) => trouble = Some(format!("The microphone did not start. {e}")),
             }
         }
-        match output(&dev, cfg, def.sample_format(), engine, back) {
+        let (mut feed, mut send, mut send_trouble) = (None, None, None);
+        if w.send_on {
+            match send_to(w, (!w.asio).then_some(dname.as_str()), rate, back) {
+                Ok((s, f, n)) => { run.streams.push(s); feed = Some(f); send = Some(n); }
+                Err(e) => send_trouble = Some(e),
+            }
+        }
+        match output(&dev, cfg, def.sample_format(), engine, feed, back) {
             Ok(s) => {
                 run.streams.push(s);
                 for s in &run.streams { s.play().map_err(err)?; }
                 let buffer = run.streams.last().and_then(|s| s.buffer_size().ok()).unwrap_or(match size { BufferSize::Fixed(n) => n, _ => 0 });
-                return Ok((run, Opened { remote, sr: rate as f32, device: dname, buffer, mic, trouble, silent: false, inputs }));
+                return Ok((run, Opened { remote, sr: rate as f32, device: dname, buffer, mic, trouble, silent: false, send, send_trouble, inputs }));
             }
             Err(e) => last = format!("{dname}: {e}"),
         }
@@ -164,24 +185,75 @@ fn lost(back: &Sender<Msg>) -> impl FnMut(cpal::Error) + Send + 'static {
     }
 }
 
-fn output(dev: &Device, cfg: StreamConfig, f: SampleFormat, engine: Engine, back: &Sender<Msg>) -> Result<Stream, cpal::Error> {
-    fn go<T: SizedSample + FromSample<f32>>(dev: &Device, cfg: StreamConfig, mut e: Engine, back: &Sender<Msg>) -> Result<Stream, cpal::Error> {
+fn output(dev: &Device, cfg: StreamConfig, f: SampleFormat, engine: Engine, feed: Option<Feed>, back: &Sender<Msg>) -> Result<Stream, cpal::Error> {
+    fn go<T: SizedSample + FromSample<f32>>(dev: &Device, cfg: StreamConfig, mut e: Engine, mut feed: Option<Feed>, back: &Sender<Msg>) -> Result<Stream, cpal::Error> {
         let ch = usize::from(cfg.channels);
         let mut tmp = vec![0f32; 1024 * ch];
         dev.build_output_stream(cfg, move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+            if let Some(f) = &mut feed { f.begin(out.len() / ch); }
             for part in out.chunks_mut(1024 * ch) {
                 let t = &mut tmp[..part.len()];
-                e.fill(t, ch);
+                match &mut feed { Some(f) => e.fill_and_send(t, ch, |x| f.push(x)), None => e.fill(t, ch) }
                 for (o, x) in part.iter_mut().zip(t) { *o = T::from_sample(*x); }
             }
         }, lost(back), None)
     }
     match f {
-        SampleFormat::I16 => go::<i16>(dev, cfg, engine, back),
-        SampleFormat::I24 => go::<cpal::I24>(dev, cfg, engine, back),
-        SampleFormat::I32 => go::<i32>(dev, cfg, engine, back),
-        SampleFormat::F64 => go::<f64>(dev, cfg, engine, back),
-        _ => go::<f32>(dev, cfg, engine, back),
+        SampleFormat::I16 => go::<i16>(dev, cfg, engine, feed, back),
+        SampleFormat::I24 => go::<cpal::I24>(dev, cfg, engine, feed, back),
+        SampleFormat::I32 => go::<i32>(dev, cfg, engine, feed, back),
+        SampleFormat::F64 => go::<f64>(dev, cfg, engine, feed, back),
+        _ => go::<f32>(dev, cfg, engine, feed, back),
+    }
+}
+
+/// Opens the second device. Its clock is not the first one's, so a `Feed` keeps the two together.
+fn send_to(w: &Want, main: Option<&str>, rate: u32, back: &Sender<Msg>) -> Result<(Stream, Feed, String), String> {
+    let all: Vec<Device> = cpal::default_host().output_devices().map_err(|e| e.to_string())?.collect();
+    let names: Vec<String> = all.iter().map(name).collect();
+    let n = if w.send.is_empty() { best_cable(&names).ok_or("There is no virtual cable on this computer yet.")? } else { names.iter().find(|n| **n == w.send).ok_or_else(|| format!("{} is not there.", w.send))? };
+    if main == Some(n.as_str()) { return Err(format!("Musi-Co already plays through {n}. Choose your headphones under Output, so you hear it too.")); }
+    let dev = all.iter().find(|d| name(d) == *n).ok_or("")?;
+    let err = |e: cpal::Error| format!("{n}: {e}");
+    let def = dev.default_output_config().map_err(err)?;
+    let cfg = StreamConfig { channels: def.channels(), sample_rate: def.sample_rate(), buffer_size: BufferSize::Default };
+    let (to, from) = rtrb::RingBuffer::new(cfg.sample_rate as usize / 2);
+    let need = Arc::new(AtomicU32::new(cfg.sample_rate / 50));
+    let feed = Feed { need: Some(need.clone()), ..Feed::new(to, rate as f32, cfg.sample_rate as f32, false, Pick::Both) };
+    let tail = Tail { from, need, going: false, up: 0.0, last: [0.0; 2] };
+    let s = match def.sample_format() {
+        SampleFormat::I16 => sender::<i16>(dev, cfg, tail, back),
+        SampleFormat::I24 => sender::<cpal::I24>(dev, cfg, tail, back),
+        SampleFormat::I32 => sender::<i32>(dev, cfg, tail, back),
+        SampleFormat::F64 => sender::<f64>(dev, cfg, tail, back),
+        _ => sender::<f32>(dev, cfg, tail, back),
+    };
+    s.map(|s| (s, feed, n.clone())).map_err(err)
+}
+fn sender<T: SizedSample + FromSample<f32>>(dev: &Device, cfg: StreamConfig, mut tail: Tail, back: &Sender<Msg>) -> Result<Stream, cpal::Error> {
+    let ch = usize::from(cfg.channels.max(1));
+    dev.build_output_stream(cfg, move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+        tail.begin(out.len() / ch);
+        for f in out.chunks_exact_mut(ch) {
+            let [l, r] = tail.next();
+            f.fill(T::from_sample(0.0));
+            if ch == 1 { f[0] = T::from_sample((l + r) * 0.5); } else { f[0] = T::from_sample(l); f[1] = T::from_sample(r); }
+        }
+    }, lost(back), None)
+}
+/// The far end of a `Feed` that goes to a device: waits until there is enough to play without a gap, and after a gap waits again.
+struct Tail { from: Consumer<[f32; 2]>, need: Arc<AtomicU32>, going: bool, up: f32, last: [f32; 2] }
+impl Tail {
+    fn begin(&mut self, frames: usize) {
+        let need = self.need.fetch_max(frames as u32 * 2, Ordering::Relaxed).max(frames as u32 * 2);
+        if !self.going && self.from.slots() >= need as usize { self.going = true; self.up = 0.0; }
+    }
+    fn next(&mut self) -> [f32; 2] {
+        match if self.going { self.from.pop().ok() } else { None } {
+            Some(x) => { self.up = (self.up + 1.0 / 256.0).min(1.0); self.last = x.map(|v| v * self.up); }
+            None => { self.going = false; self.last = self.last.map(|v| v * 0.97); }
+        }
+        self.last
     }
 }
 
@@ -189,7 +261,11 @@ fn open_mic(w: &Want, h: &Host, out: &Device, rate: u32, size: BufferSize, to: O
     let to = to.ok_or("")?;
     let dev = if w.asio { out.clone() } else {
         let found = if w.mic.is_empty() { None } else { h.input_devices().map_err(|e| e.to_string())?.find(|d| name(d) == w.mic) };
-        found.or_else(|| h.default_input_device()).ok_or("Windows has no microphone.")?
+        // the far end of the cable is not a microphone: Musi-Co would hear itself, over and over
+        let own = |d: &Device| w.send_on && is_cable(&name(d));
+        let to = if w.send_on && w.send.is_empty() { cpal::default_host().output_devices().ok().and_then(|d| best_cable(&d.map(|d| name(&d)).collect::<Vec<_>>()).cloned()) } else { w.send_on.then(|| w.send.clone()) };
+        if found.as_ref().is_some_and(|d| to.is_some_and(|t| same_cable(&t, &name(d)))) { return Err(format!("{} is where Musi-Co sends its sound. Choose your own microphone.", w.mic)); }
+        found.or_else(|| h.default_input_device().filter(|d| !own(d))).or_else(|| h.input_devices().ok()?.find(|d| !own(d))).ok_or("Windows has no microphone.")?
     };
     let n = name(&dev);
     let def = dev.default_input_config().map_err(|e| format!("{n}: {e}"))?;
@@ -224,16 +300,19 @@ fn input<T: SizedSample>(dev: &Device, cfg: StreamConfig, mut feed: Feed, inputs
 
 /// Carries the microphone to the engine. When it comes from another device, its clock is never quite the same as the
 /// speakers': the sound is stretched by a hair to keep the delay short and steady.
-pub struct Feed { to: Producer<[f32; 2]>, size: usize, ratio: f64, same: bool, pub pick: Pick, last: [[f32; 2]; 4], at: f64, step: f64, target: f64, level: f64, skip: bool }
+pub struct Feed { to: Producer<[f32; 2]>, size: usize, ratio: f64, same: bool, pub pick: Pick, last: [[f32; 2]; 4], at: f64, step: f64, target: f64, level: f64, skip: bool,
+    /// How much is to be waiting between the two sides: each raises it to what its own blocks need.
+    need: Option<Arc<AtomicU32>> }
 impl Feed {
     pub fn new(to: Producer<[f32; 2]>, from_sr: f32, to_sr: f32, same: bool, pick: Pick) -> Feed {
         let size = to.buffer().capacity();
-        Feed { to, size, ratio: f64::from(from_sr / to_sr), same, pick, last: [[0.0; 2]; 4], at: 0.0, step: 1.0, target: 0.0, level: 0.0, skip: false }
+        Feed { to, size, ratio: f64::from(from_sr / to_sr), same, pick, last: [[0.0; 2]; 4], at: 0.0, step: 1.0, target: 0.0, level: 0.0, skip: false, need: None }
     }
     pub fn begin(&mut self, frames: usize) {
         let fill = (self.size - self.to.slots()) as f64;
         let block = frames as f64 / self.ratio;
         self.target = self.target.max(block * 1.5).max(if self.same { 0.0 } else { 480.0 });
+        if let Some(n) = &self.need { let t = self.target.ceil() as u32; self.target = f64::from(n.fetch_max(t, Ordering::Relaxed).max(t)); }
         self.level += (fill - self.level) * 0.02;
         self.step = self.ratio * (1.0 + ((self.level - self.target) / 48000.0 * 0.5).clamp(-0.004, 0.004));
         self.skip = fill > self.target * 4.0 + 1024.0; // far behind (the window or the computer slept): catch up at once
@@ -280,7 +359,7 @@ fn silent() -> (Running, Opened) {
             std::thread::sleep(Duration::from_millis(5));
         }
     });
-    (Running { streams: vec![], silent: Some(stop) }, Opened { remote, sr: 48000.0, device: "No sound device".into(), buffer: 480, mic, trouble: Some("No sound device was found: you can work, but you will hear nothing.".into()), silent: true, inputs })
+    (Running { streams: vec![], silent: Some(stop) }, Opened { remote, sr: 48000.0, device: "No sound device".into(), buffer: 480, mic, trouble: Some("No sound device was found: you can work, but you will hear nothing.".into()), silent: true, send: None, send_trouble: None, inputs })
 }
 
 enum RecMsg { Start { path: PathBuf, sr: u32, stereo: bool }, Stop }
@@ -361,6 +440,43 @@ mod tests {
         assert!((hz - 440.0).abs() < 3.0, "{hz}");
     }
     #[test]
+    fn a_cable_is_told_from_a_microphone() {
+        let outs = ["Speakers (UMC202HD 192k)", "CABLE In 16ch (VB-Audio Virtual Cable)", "CABLE Input (VB-Audio Virtual Cable)"].map(String::from);
+        assert_eq!(best_cable(&outs), Some(&outs[2]));
+        assert!(best_cable(&outs[..1]).is_none());
+        assert_eq!(far_end(&outs[2]).unwrap(), "CABLE Output (VB-Audio Virtual Cable)");
+        assert!(same_cable(&outs[2], "CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(!same_cable(&outs[0], "IN 1-2 (UMC202HD 192k)") && !same_cable(&outs[2], "CABLE-A Output (VB-Audio Cable A)"));
+    }
+    /// The interface plays blocks of one size at 44.1 kHz, the cable takes others at 48 kHz, and their clocks differ: once
+    /// other programs hear the sound it must have no gaps, keep its pitch and stay close behind.
+    #[test]
+    fn what_other_programs_hear_has_no_gaps() {
+        for (block, off) in [(64usize, 1.0), (512, 1.001), (2048, 0.999)] {
+            let (to, from) = rtrb::RingBuffer::new(24000);
+            let need = Arc::new(AtomicU32::new(960));
+            let mut f = Feed { need: Some(need.clone()), ..Feed::new(to, 44100.0, 48000.0, false, Pick::Both) };
+            let mut t = Tail { from, need, going: false, up: 0.0, last: [0.0; 2] };
+            let (mut made, mut due, mut out, mut stops, mut began, mut most) = (0u64, 0.0f64, vec![], 0, None, 0);
+            for k in 0..6000 { // a minute, 10 ms at a time
+                due += 441.0 * off;
+                while due >= block as f64 {
+                    due -= block as f64;
+                    f.begin(block);
+                    for _ in 0..block { let x = ((made % 44100) as f32 * 440.0 / 44100.0 * std::f32::consts::TAU).sin(); f.push([x, -x]); made += 1; }
+                }
+                t.begin(480);
+                for _ in 0..480 { let x = t.next(); if k > 5800 { out.push(x[0]); } }
+                if t.going { began.get_or_insert(k); most = most.max(t.from.slots()); } else if began.is_some() { stops += 1; }
+            }
+            assert!(began.is_some_and(|k| k < 30), "block {block}: began {began:?}");
+            assert!(stops == 0, "block {block}: {stops} gaps");
+            assert!(most < 9600, "block {block}: {most} frames behind");
+            let hz = out.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * 48000.0 / out.len() as f32;
+            assert!((hz - 440.0).abs() < 3.0, "block {block}: {hz} Hz");
+        }
+    }
+    #[test]
     fn a_recording_is_written() {
         let (mut p, c) = rtrb::RingBuffer::new(200_000);
         let r = Recorder::new(c, || ());
@@ -415,6 +531,44 @@ mod tests {
     #[test]
     #[ignore = "needs a sound card with its output wired to its input"]
     fn windows_sound_goes_round() { sound_goes_round(false); }
+    /// A tone goes into the virtual cable, and is listened to at the other end, as Discord does. Then the whole program
+    /// does it, with its own sound on ASIO.
+    #[test]
+    #[ignore = "needs a virtual cable"]
+    fn other_programs_hear_it() {
+        let (back, _lost) = mpsc::channel();
+        let (s, mut f, n) = send_to(&Want { send_on: true, ..Default::default() }, None, 44100, &back).unwrap();
+        let (to, mut heard) = rtrb::RingBuffer::new(48000 * 8);
+        let h = cpal::default_host();
+        let (m, mic) = open_mic(&Want::default(), &h, &h.default_output_device().unwrap(), 48000, BufferSize::Default, Some(to), &Default::default(), &back).unwrap();
+        eprintln!("into {n}, out of {mic}");
+        s.play().unwrap(); m.play().unwrap();
+        let (t0, mut made) = (Instant::now(), 0u64);
+        while t0.elapsed() < Duration::from_secs(5) {
+            while (made as f64) < t0.elapsed().as_secs_f64() * 44100.0 { f.begin(441); for _ in 0..441 { let x = ((made % 44100) as f32 * 440.0 / 44100.0 * std::f32::consts::TAU).sin() * 0.5; f.push([x, x]); made += 1; } }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let mut x = vec![]; while let Ok(v) = heard.pop() { x.push(v[0]); }
+        let x = &x[x.len() / 2..];
+        let hz = x.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * 48000.0 / x.len() as f32;
+        let top = x.chunks(480).map(|c| c.iter().fold(0f32, |m, v| m.max(v.abs()))).collect::<Vec<_>>();
+        eprintln!("{hz} Hz, {} of {} pieces silent", top.iter().filter(|t| **t < 0.1).count(), top.len());
+        assert!((hz - 440.0).abs() < 8.0, "{hz} Hz");
+        drop((s, m));
+        let a = Audio::start(|| ());
+        a.open(Want { asio: true, send_on: true, ..Default::default() });
+        let Ok(News::Opened(mut o)) = a.news.recv_timeout(Duration::from_secs(30)) else { panic!("no answer") };
+        eprintln!("{} and {:?} · {:?} {:?}", o.device, o.send, o.trouble, o.send_trouble);
+        assert!(!o.silent && o.trouble.is_none() && o.send.is_some() && o.send_trouble.is_none());
+        o.remote.send(musico_core::engine::Cmd::Preview(Some(Arc::new(musico_core::sample::Sample { l: vec![0.5; 48000].into(), r: None, sr: 48000.0 }))));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(o.remote.shared.take_sent()[0] > 0.3);
+        // through Windows alone the only output here is the cable itself: it says so, and goes on playing
+        a.open(Want { send_on: true, ..Default::default() });
+        let Ok(News::Opened(o)) = a.news.recv_timeout(Duration::from_secs(30)) else { panic!("no answer") };
+        eprintln!("{} and {:?} · {:?} {:?}", o.device, o.send, o.trouble, o.send_trouble);
+        assert!(!o.silent && (o.send.is_some() || o.send_trouble.is_some()));
+    }
     #[test]
     #[ignore = "needs an ASIO driver with its output wired to its input"]
     fn asio_sound_goes_round() { sound_goes_round(true); }

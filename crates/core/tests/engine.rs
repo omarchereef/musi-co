@@ -170,6 +170,35 @@ fn microphone_is_heard_and_recorded() {
     assert!((0..n).map(|_| rec.pop().unwrap().abs()).fold(0.0, f32::max) > 0.45);
 }
 
+/// Discord gets the mix, and the voice once: from the mixer when it is heard here, from the microphone when it is not.
+#[test]
+fn other_programs_get_the_mix_and_the_voice() {
+    let (mut e, mut r) = Engine::new(SR, Planner::new(SR).plan(&Song::starter("t", 120.0), &Bank::new()));
+    let mut mic = r.mic.take().unwrap();
+    let mut go = |r: &mut musico_core::engine::Remote, c: Vec<Cmd>| {
+        for c in c { r.send(c); }
+        let (mut o, mut here, mut there) = (vec![0f32; 256], vec![], vec![]);
+        for k in 0..60 {
+            for i in 0..128 { let x = ((k * 128 + i) as f32 * 0.05).sin() * 0.4; mic.push([x, x]).unwrap(); }
+            let mut s = vec![];
+            e.fill_and_send(&mut o, 2, |x| s.push(x[0]));
+            if k > 30 { here.extend(o.iter().step_by(2)); there.extend(s); }
+        }
+        (rms(&here), rms(&there))
+    };
+    let voice = 0.4 / 2f32.sqrt();
+    let (a, b) = go(&mut r, vec![Cmd::Send { gain: 1.0, voice: true }]);
+    assert!(a < 1e-4 && (b - voice).abs() < 0.01, "only there: {a} {b}");
+    let (a, b) = go(&mut r, vec![Cmd::Monitor(Some((3, 1.0)))]);
+    assert!(a > 0.1 && (a - b).abs() < 0.01, "the same in both: {a} {b}");
+    let (c, b) = go(&mut r, vec![Cmd::Send { gain: 0.5, voice: true }]);
+    assert!((c - a).abs() < 0.01 && (b - a * 0.5).abs() < 0.01, "quieter there alone: {c} {b}");
+    let (a, b) = go(&mut r, vec![Cmd::Monitor(None), Cmd::Send { gain: 1.0, voice: false }]);
+    assert!(a < 1e-4 && b < 1e-4, "no voice: {a} {b}");
+    let (a, b) = go(&mut r, vec![Cmd::Metronome(true), Cmd::Measure(true)]);
+    assert!(b < 1e-4, "no clicks: {a} {b}");
+}
+
 #[test]
 fn songs_keep_everything_through_saving_undo_and_files() {
     let home = std::env::temp_dir().join(format!("musico-{}", uid()));

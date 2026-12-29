@@ -1,6 +1,6 @@
 //! The settings: pages at the left, each a list of rows.
 use crate::app::{App, SNAPS};
-use crate::audio::Pick;
+use crate::audio::{Pick, best_cable, far_end, is_cable};
 use crate::look::*;
 use crate::recorder::level;
 use crate::widgets::*;
@@ -216,6 +216,7 @@ impl App {
             });
             if let Some(e) = &self.trouble { ui.label(RichText::new(e).color(t.amber).size(12.0)); }
         });
+        self.send_card(ui, &mut w);
         let live = match &self.mic { Some(_) if w.asio => ("Live · ASIO", t.pulse), Some(_) => ("Live", t.pulse), None => ("Off", t.muted) };
         card(ui, "lib:mic", "Input (microphone)", Some(live), |ui| {
             if switch(ui, "Microphone", "Voice Live and the looper turn it on too.", w.mic_on) { w.mic_on ^= true; }
@@ -254,6 +255,47 @@ impl App {
             if ui.button("Look again").clicked() { self.audio.list(); }
         });
         if w != self.want { self.want = w; self.reopen(); }
+    }
+
+    /// Under Output: the same sound, live, as the microphone of another program.
+    fn send_card(&mut self, ui: &mut Ui, w: &mut crate::audio::Want) {
+        let t = th();
+        let cable = best_cable(&self.lists.outs).cloned();
+        let ready = cable.is_some() || !w.send.is_empty();
+        let state = if self.sent.is_some() && w.send_on { ("Live", t.pulse) } else if w.send_on && self.opening { ("Starting…", t.accent) } else if w.send_on { ("Not working", t.amber) } else if !ready { ("Needs a virtual cable", t.amber) } else { ("Off", t.muted) };
+        card(ui, "set:audio", "Send to other apps (Discord, browser…)", Some(state), |ui| {
+            let small = |ui: &mut Ui, s: &str, c: Color32| { ui.label(RichText::new(s).size(12.0).color(c)); };
+            if switch(ui, "Send the sound live", "You keep hearing it in your headphones.", w.send_on) {
+                if w.send_on || ready { w.send_on ^= true; } else { self.fail("Install the virtual cable first, then press Look again."); }
+            }
+            if !ready {
+                small(ui, "Windows lets apps listen only to microphones, so the sound goes through a virtual cable: Musi-Co plays into one end, Discord listens at the other. VB-CABLE by VB-Audio is donationware: free to use, and you can donate to its maker.", t.muted);
+                small(ui, "1. Download it and unzip it.   2. Right-click VBCABLE_Setup_x64, Run as administrator.   3. Restart the computer.", t.text);
+                ui.horizontal(|ui| {
+                    if ui.add(Button::new(RichText::new("Get VB-CABLE").color(t.ink)).fill(t.accent)).clicked() { ui.ctx().open_url(OpenUrl::new_tab("https://vb-audio.com/Cable/")); }
+                    if ui.button("Look again").clicked() { self.audio.list(); }
+                });
+                return;
+            }
+            // cables first: the others are there for a second pair of speakers
+            let mut outs: Vec<String> = self.lists.outs.iter().filter(|n| w.asio || **n != self.device).cloned().collect();
+            outs.sort_by_key(|n| !is_cable(n));
+            let auto = cable.as_ref().map_or(AUTO.to_string(), |c| format!("{AUTO} · {c}"));
+            let now = if w.send.is_empty() { auto.clone() } else { w.send.clone() };
+            if let Some(i) = choose(ui, "Send through", "The virtual cable.", &now, std::iter::once(auto).chain(outs.iter().cloned()).collect()) { w.send = if i == 0 { String::new() } else { outs[i - 1].clone() }; }
+            let voice = self.sends_voice();
+            if switch(ui, "Send my voice too", "Discord hears one input only: this one.", voice) { self.set.set("send_no_voice", voice); if !voice { w.mic_on = true; } self.sending(); }
+            let r = row(ui, "Volume sent", "Does not change what you hear.", 0.0);
+            if let Some(v) = slide(ui, r, "send", self.set.num("send_vol").unwrap_or(0.0), &Range::new(-48.0, 12.0, 0.0).unit("dB")) { self.set.set("send_vol", v); self.sending(); }
+            let r = row(ui, "Level sent", "The metronome is never sent.", 0.0);
+            for c in 0..2 { level(ui.painter(), Rect::from_min_size(pos2(r.left(), r.center().y - 9.0 + 10.0 * c as f32), vec2(r.width(), 8.0)), if self.sent.is_some() { self.sent_levels[c] } else { 0.0 }, true); }
+            if let Some(e) = self.send_trouble.as_ref().filter(|_| w.send_on) { small(ui, e, t.amber); }
+            let to = self.sent.clone().or(if w.send.is_empty() { cable } else { Some(w.send.clone()) }).unwrap_or_default();
+            let far = far_end(&to).unwrap_or_else(|| format!("the recording side of {to}"));
+            ui.add_space(4.0);
+            small(ui, &format!("In Discord: User Settings › Voice & Video. Set the microphone (input device) to {far}, and the input profile to Studio, or Discord removes music and effects as noise. Leave its speaker on your headphones."), t.text);
+            small(ui, &format!("In a browser or another app: choose {far} as the microphone."), t.muted);
+        });
     }
 
     fn pane_midi(&mut self, ui: &mut Ui) {

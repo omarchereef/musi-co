@@ -138,8 +138,8 @@ impl App {
     /// Everything about the sound card in a few lines, to send when something is wrong.
     pub fn sound_report(&self) -> String {
         let w = &self.want;
-        format!("Musi-Co {}\ndriver: {} · chosen output: {:?} · microphone: {} {:?} {:?} · asked for {} Hz, {} samples\nrunning: {} · {} Hz · {} samples · microphone {:?}\ntrouble: {:?}\nloudest so far: input 1 {:.4}, input 2 {:.4}\noutputs: {:?}\nmicrophones: {:?}\nASIO drivers: {:?}\n",
-            musico_core::VERSION, if w.asio { "ASIO" } else { "WASAPI" }, w.out, if w.mic_on { "on" } else { "off" }, w.mic, w.pick, w.rate, w.buffer, self.device, self.sr, self.buffer, self.mic, self.trouble, self.in_peaks[0], self.in_peaks[1], self.lists.outs, self.lists.mics, self.lists.asio)
+        format!("Musi-Co {}\ndriver: {} · chosen output: {:?} · microphone: {} {:?} {:?} · asked for {} Hz, {} samples\nrunning: {} · {} Hz · {} samples · microphone {:?}\ntrouble: {:?}\nto other programs: {} {:?} · running: {:?} · trouble: {:?}\nloudest so far: input 1 {:.4}, input 2 {:.4}\noutputs: {:?}\nmicrophones: {:?}\nASIO drivers: {:?}\n",
+            musico_core::VERSION, if w.asio { "ASIO" } else { "WASAPI" }, w.out, if w.mic_on { "on" } else { "off" }, w.mic, w.pick, w.rate, w.buffer, self.device, self.sr, self.buffer, self.mic, self.trouble, if w.send_on { "on" } else { "off" }, w.send, self.sent, self.send_trouble, self.in_peaks[0], self.in_peaks[1], self.lists.outs, self.lists.mics, self.lists.asio)
     }
 }
 

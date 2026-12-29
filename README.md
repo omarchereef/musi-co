@@ -140,6 +140,7 @@ Insert tracks with pan, volume, mute, solo, routing and recording, and **10 FL-s
 - **Your VST3 instruments and effects**, live and in exports. Each plugin runs in a process of its own, so one that crashes does not take your song with it.
 - **Free plugins** from their official sites, listed in the sound library.
 - **ASIO** with your interface's own driver, or Windows audio; a level meter for each input, monitoring with its own volume, and a mic check.
+- **Send to Discord, a browser or any other app**, live, while you keep hearing it yourself: Settings › Audio, through a virtual cable such as [VB-CABLE](https://vb-audio.com/Cable/) (donationware by VB-Audio).
 
 ### 🤖 AI and MCP
 - **Co-pilot (F11)**: a mix assistant that listens to every track and suggests fixes, and mastering to the loudness you choose or to match a reference song.

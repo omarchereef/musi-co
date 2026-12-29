@@ -49,7 +49,7 @@ impl Eye {
 
 pub struct Shared {
     pub playing: AtomicBool, pub recording: AtomicBool, pos: AtomicU64, rec_at: AtomicU64, load: AtomicU32,
-    peaks: Vec<[AtomicU32; 2]>, chans: Vec<AtomicU32>, scope: Vec<AtomicU32>, at: AtomicU32, pub input: [AtomicU32; 2],
+    peaks: Vec<[AtomicU32; 2]>, chans: Vec<AtomicU32>, scope: Vec<AtomicU32>, at: AtomicU32, pub input: [AtomicU32; 2], sent: [AtomicU32; 2],
     /// How many samples plugins hold the mix back.
     pub late: AtomicU32, pub voices: AtomicU32, pub eyes: [Eye; EYES],
 }
@@ -57,7 +57,7 @@ impl Shared {
     fn new() -> Shared {
         let z = || AtomicU32::new(0);
         Shared { playing: AtomicBool::new(false), recording: AtomicBool::new(false), pos: AtomicU64::new(0), rec_at: AtomicU64::new(0), load: z(), peaks: (0..METERS).map(|_| [z(), z()]).collect(), chans: (0..METERS).map(|_| z()).collect(),
-            scope: (0..SCOPE).map(|_| z()).collect(), at: z(), input: [z(), z()], late: z(), voices: z(), eyes: std::array::from_fn(|_| Eye::new()) }
+            scope: (0..SCOPE).map(|_| z()).collect(), at: z(), input: [z(), z()], sent: [z(), z()], late: z(), voices: z(), eyes: std::array::from_fn(|_| Eye::new()) }
     }
     pub fn pos(&self) -> f64 { f64::from_bits(self.pos.load(Relaxed)) }
     /// The beat where the last recording began.
@@ -69,6 +69,8 @@ impl Shared {
     pub fn take_peak(&self, i: usize) -> [f32; 2] { self.peaks.get(i).map_or([0.0; 2], |p| [f32::from_bits(p[0].swap(0, Relaxed)), f32::from_bits(p[1].swap(0, Relaxed))]) }
     pub fn take_channel(&self, i: usize) -> f32 { self.chans.get(i).map_or(0.0, |p| f32::from_bits(p.swap(0, Relaxed))) }
     pub fn take_input(&self) -> f32 { f32::from_bits(self.input[0].swap(0, Relaxed)).max(f32::from_bits(self.input[1].swap(0, Relaxed))) }
+    /// The loudest that went to other programs since the last look.
+    pub fn take_sent(&self) -> [f32; 2] { std::array::from_fn(|c| f32::from_bits(self.sent[c].swap(0, Relaxed))) }
     pub fn scope(&self) -> Vec<f32> { let a = self.at.load(Relaxed) as usize; (0..SCOPE).map(|i| f32::from_bits(self.scope[(a + i) % SCOPE].load(Relaxed))).collect() }
     fn up(a: &AtomicU32, v: f32) { if v > f32::from_bits(a.load(Relaxed)) { a.store(v.to_bits(), Relaxed); } }
 }
@@ -81,6 +83,8 @@ pub enum Cmd {
     Metronome(bool),
     /// Send the microphone to this mixer track, this loud, to hear it (none: not heard).
     Monitor(Option<(usize, f32)>), InputGain(f32),
+    /// What other programs get: how loud, and whether the microphone is in it also while it is not heard here.
+    Send { gain: f32, voice: bool },
     Record(bool),
     /// Voice Live: a listener to start with, or none to stop; then its settings as they change.
     Live(Option<Box<Listener>>), LiveSet(Box<Setup>),
@@ -118,6 +122,7 @@ pub struct Engine {
     metro: bool, click: (f32, f32, f32), // phase, step, level
     mic: Consumer<[f32; 2]>, rec: Producer<f32>, recording: bool, monitor: Option<(usize, f32)>, in_gain: f32,
     carry: usize, outl: [f32; BLOCK], outr: [f32; BLOCK],
+    send: (f32, f32, bool), sendl: [f32; BLOCK], sendr: [f32; BLOCK], // the gain now, the gain wanted, the voice
 }
 
 const BUSES: usize = 512;
@@ -159,7 +164,8 @@ impl Engine {
         let shared = Arc::new(Shared::new());
         let bus = (0..BUSES).map(|_| Bus { inl: [0.0; BLOCK], inr: [0.0; BLOCK], clips: [[0.0; BLOCK]; 2], some: false, l: [0.0; BLOCK], r: [0.0; BLOCK], gain: -1.0, pan: 0.0, idle: 0 }).collect();
         let e = Engine { sr, plan: Box::new(plan), rx, keys, trash: tt, live: None, looper: None, news: np, trial: None, shared: shared.clone(), bus, playing: false, pos: 0.0, len: 4.0, once: false, fresh: false, preview: None, old_preview: None, metro: false, click: (0.0, 0.0, 0.0),
-            mic: mc, rec: rp, recording: false, monitor: None, in_gain: 1.0, carry: BLOCK, outl: [0.0; BLOCK], outr: [0.0; BLOCK] };
+            mic: mc, rec: rp, recording: false, monitor: None, in_gain: 1.0, carry: BLOCK, outl: [0.0; BLOCK], outr: [0.0; BLOCK],
+            send: (1.0, 1.0, false), sendl: [0.0; BLOCK], sendr: [0.0; BLOCK] };
         (e, Remote { tx, trash: tr, live: nc, shared, rec: Some(rc), mic: Some(mp), keys: Some(kp) })
     }
 
@@ -217,6 +223,7 @@ impl Engine {
                 Cmd::Metronome(on) => self.metro = on,
                 Cmd::Monitor(m) => self.monitor = m,
                 Cmd::InputGain(g) => self.in_gain = g,
+                Cmd::Send { gain, voice } => (self.send.1, self.send.2) = (gain, voice),
                 Cmd::Live(l) => { self.release(); if let Some(o) = std::mem::replace(&mut self.live, l) { let _ = self.trash.push(Old::Live(o)); } }
                 Cmd::Measure(on) => self.trial = on.then_some(Trial { clock: 0, made: 0, heard: [None; CLICKS] }),
                 Cmd::LiveSet(s) => { if self.live.as_ref().is_some_and(|l| l.set.melody != s.melody) { self.release(); } let o = match &mut self.live { Some(l) => l.change(s), None => s }; let _ = self.trash.push(Old::Set(o)); }
@@ -228,12 +235,15 @@ impl Engine {
     }
 
     /// Fills the driver's buffer (`ch` channels, interleaved). Any size works.
-    pub fn fill(&mut self, out: &mut [f32], ch: usize) {
+    pub fn fill(&mut self, out: &mut [f32], ch: usize) { self.fill_and_send(out, ch, |_| ()); }
+    /// The same, and `send` gets each frame meant for other programs: the mix without the metronome.
+    pub fn fill_and_send(&mut self, out: &mut [f32], ch: usize, mut send: impl FnMut([f32; 2])) {
         let t0 = std::time::Instant::now();
         let frames = out.len() / ch.max(1);
         for f in out.chunks_exact_mut(ch.max(1)) {
             if self.carry == BLOCK { self.block(); self.carry = 0; }
             let (l, r) = (self.outl[self.carry], self.outr[self.carry]);
+            send([self.sendl[self.carry], self.sendr[self.carry]]);
             self.carry += 1;
             if ch == 1 { f[0] = (l + r) * 0.5; } else { f.fill(0.0); f[0] = l; f[1] = r; }
         }
@@ -255,12 +265,14 @@ impl Engine {
         // the microphone
         let (mut ml, mut mr) = ([0f32; N], [0f32; N]);
         let have = self.mic.slots();
+        let mut heard = false;
         for i in 0..N.min(have) { if let Ok([a, b]) = self.mic.pop() { ml[i] = a * self.in_gain; mr[i] = b * self.in_gain; } }
         if have > 0 {
             Shared::up(&self.shared.input[0], ml.iter().fold(0.0, |m, x| m.max(x.abs())));
             Shared::up(&self.shared.input[1], mr.iter().fold(0.0, |m, x| m.max(x.abs())));
             // the looper plays the voice itself, through its effects
             let mine = self.looper.as_ref().is_some_and(|l| l.cfg.monitor && !l.cfg.asleep);
+            heard = mine || self.monitor.is_some_and(|m| m.0 < n_ins && m.1 > 0.0);
             if let Some((b, g)) = self.monitor.filter(|m| m.0 < n_ins && !mine).map(|(m, g)| (&mut self.bus[m], g)) { for i in 0..N { b.inl[i] += ml[i] * g; b.inr[i] += mr[i] * g; } }
         }
         if let Some(t) = &mut self.trial {
@@ -423,6 +435,16 @@ impl Engine {
             }
         }
         if over { self.old_preview = self.preview.take().map(|p| p.0); }
+        // for other programs: the same without the clicks, and with the voice in it once
+        let step = (self.send.1 - self.send.0) / N as f32;
+        let dry = if self.send.2 && !heard { 1.0 } else { 0.0 };
+        for j in 0..N {
+            let g = self.send.0 + step * j as f32;
+            self.sendl[j] = ((self.outl[j] + ml[j] * dry) * g).clamp(-1.0, 1.0);
+            self.sendr[j] = ((self.outr[j] + mr[j] * dry) * g).clamp(-1.0, 1.0);
+        }
+        self.send.0 = self.send.1;
+        for (m, x) in self.shared.sent.iter().zip([&self.sendl, &self.sendr]) { Shared::up(m, x.iter().fold(0.0, |m, x| m.max(x.abs()))); }
         if self.click.2 > 1e-4 {
             for j in 0..N { let x = (self.click.0 * std::f32::consts::TAU).sin() * self.click.2; self.outl[j] += x; self.outr[j] += x; self.click.0 = (self.click.0 + self.click.1).fract(); self.click.2 *= 1.0 - 110.0 / sr; }
         }
