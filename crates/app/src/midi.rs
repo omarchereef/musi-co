@@ -99,6 +99,8 @@ impl Midi {
         lock(&port).pads = pads.keys().cloned().collect();
         Midi { port, rx, learn: None, pads }
     }
+    /// The keys that are down now.
+    pub fn held(&self) -> Vec<i32> { lock(&self.port).down.keys().copied().collect() }
     /// The sound card was opened again.
     pub fn wire(&self, r: &mut Remote) { let mut p = lock(&self.port); p.out = r.keys.take(); p.shared = Some(r.shared.clone()); p.down.clear(); p.held.clear(); }
 }

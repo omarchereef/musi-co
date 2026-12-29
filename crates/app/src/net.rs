@@ -51,7 +51,9 @@ pub fn talk(url: &str, heads: &[(&str, &str)], body: Option<(&str, &str)>) -> Re
     Ok(Answer { status: r.status().as_u16(), retry: r.headers().get("retry-after").and_then(|v| v.to_str().ok()).unwrap_or("").into(), body: r.into_body() })
 }
 /// Saves a file. It takes its name only when it is whole, so a broken download never looks like a good one.
-pub fn file(url: &str, to: &Path, mut on: impl FnMut(u64, u64)) -> Result<(), String> {
+pub fn file(url: &str, to: &Path, mut on: impl FnMut(u64, u64)) -> Result<(), String> { file_while(url, to, |a, b| { on(a, b); true }) }
+/// The same, for as long as `on` says to go on.
+pub fn file_while(url: &str, to: &Path, mut on: impl FnMut(u64, u64) -> bool) -> Result<(), String> {
     static N: AtomicU32 = AtomicU32::new(0);
     let r = ask(url, "")?;
     let total = r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).filter(|_| !r.headers().contains_key("content-encoding"));
@@ -66,7 +68,7 @@ pub fn file(url: &str, to: &Path, mut on: impl FnMut(u64, u64)) -> Result<(), St
             if n == 0 { break; }
             f.write_all(&buf[..n]).map_err(e)?;
             got += n as u64;
-            on(got, total.unwrap_or(0));
+            if !on(got, total.unwrap_or(0)) { return Err("The download was stopped.".into()); }
         }
         if got == 0 || total.is_some_and(|t| t != got) { return Err("The download stopped before its end.".into()); }
         f.sync_all().map_err(e)?;

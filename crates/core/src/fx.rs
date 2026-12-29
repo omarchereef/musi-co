@@ -9,7 +9,9 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 
 /// What an effect may need besides its input.
-pub struct Ctx<'a> { pub when: crate::plug::When, pub bpm: f32, pub side: Option<(&'a [f32], &'a [f32])> }
+pub struct Ctx<'a> { pub when: crate::plug::When, pub bpm: f32, pub side: Option<(&'a [f32], &'a [f32])>,
+    /// The keys held on the channel it follows, one bit each.
+    pub keys: Option<u128> }
 
 pub trait Proc: Send {
     /// New knob positions. Must not allocate.
@@ -19,6 +21,8 @@ pub trait Proc: Send {
     fn start(&mut self) {}
     /// Decibels taken away right now, for the meters.
     fn reduction(&self) -> f32 { 0.0 }
+    /// What its window draws besides the levels: a pitch heard and the one it became, or a threshold.
+    fn look(&self) -> [f32; 2] { [0.0; 2] }
 }
 
 /// Changing any of these needs a freshly made effect.
@@ -46,6 +50,9 @@ pub fn make(kind: &str, p: &Params, sr: f32, bpm: f32) -> Option<Box<dyn Proc>> 
         "phaser" => Box::new(Phaser { f: [Biquad::default(); 6], fb: [0.0; 2], ph: 0.0, p: [0.0; 5], sr }),
         "flanger" => Box::new(Flanger { b: [vec![0.0; (sr * 0.06) as usize], vec![0.0; (sr * 0.06) as usize]], w: 0, ph: 0.0, p: [0.0; 5], sr }),
         "tremolo" => Box::new(Tremolo { ph: 0.0, inc: 0.0, depth: 0.0, pan: 0.0, shape: 0, sr }),
+        "pressure" => Box::new(crate::press::Pressure::new(sr)),
+        "sweet" => Box::new(Sweet::new(sr)),
+        "rider" => Box::new(crate::rider::Rider::new(sr)),
         "lofi" => Box::new(Lofi { ph: 0.0, hold: [0.0; 2], q: 1.0, step: 1.0, mix: 1.0, sr }),
         _ => return None,
     };
@@ -122,22 +129,24 @@ impl Proc for Comp {
 
 struct Multiband { lo: [Biquad; 2], hi_a: [Biquad; 2], mid: [Biquad; 2], hi: [Biquad; 2], ap: Biquad, s: [Squeeze; 3], g: [f32; 3], sr: f32 }
 impl Multiband { fn new(sr: f32) -> Self { let z = [Biquad::default(); 2]; Multiband { lo: z, hi_a: z, mid: z, hi: z, ap: Biquad::default(), s: [Squeeze::new(sr), Squeeze::new(sr), Squeeze::new(sr)], g: [1.0; 3], sr } } }
-impl Proc for Multiband {
-    fn set(&mut self, p: &Params, _: f32) {
-        let g = |k| num(p, k); let sr = self.sr; let q = -3.0103;
-        let (a, b) = (g("low_x"), g("high_x"));
+impl Multiband {
+    fn knobs(&mut self, a: f32, b: f32, ratio: f32, th: [f32; 3], gain: [f32; 3]) {
+        let (sr, q) = (self.sr, -3.0103);
         for f in &mut self.lo { f.c = Coef::new(Shape::Low, a, q, 0.0, sr); }
         for f in &mut self.hi_a { f.c = Coef::new(Shape::High, a, q, 0.0, sr); }
         for f in &mut self.mid { f.c = Coef::new(Shape::Low, b, q, 0.0, sr); }
         for f in &mut self.hi { f.c = Coef::new(Shape::High, b, q, 0.0, sr); }
         self.ap.c = Coef::new(Shape::All, b, std::f32::consts::FRAC_1_SQRT_2, 0.0, sr);
-        let ratio = g("ratio").max(1.0);
-        for (i, (t, v)) in [("low_th", "low_gain"), ("mid_th", "mid_gain"), ("high_th", "high_gain")].iter().enumerate() {
-            self.s[i].set(g(t), ratio, 6.0, if i > 0 { 0.005 } else { 0.02 }, if i > 0 { 0.12 } else { 0.2 }, sr);
+        let ratio = ratio.max(1.0);
+        for i in 0..3 {
+            self.s[i].set(th[i], ratio, 6.0, if i > 0 { 0.005 } else { 0.02 }, if i > 0 { 0.12 } else { 0.2 }, sr);
             self.s[i].makeup = 1.0;
-            self.g[i] = db(g(v));
+            self.g[i] = db(gain[i]);
         }
     }
+}
+impl Proc for Multiband {
+    fn set(&mut self, p: &Params, _: f32) { let g = |k| num(p, k); self.knobs(g("low_x"), g("high_x"), g("ratio"), [g("low_th"), g("mid_th"), g("high_th")], [g("low_gain"), g("mid_gain"), g("high_gain")]); }
     fn run(&mut self, l: &mut [f32], r: &mut [f32], _: &Ctx) {
         for i in 0..l.len() {
             let mut x = [[0f32; 2]; 3];
@@ -154,6 +163,38 @@ impl Proc for Multiband {
     }
     fn reduction(&self) -> f32 { self.s.iter().fold(0.0, |a, s| a.max(s.gr)) }
 }
+
+/// One knob for louder and brighter: three bands pressed together, then warmed. Four characters.
+struct Sweet { mb: Multiband, amt: f32, warm: f32, air: Biquad, low: Biquad, last: [f32; 2], down: [Biquad; 2], sr: f32 }
+impl Sweet { fn new(sr: f32) -> Sweet { Sweet { mb: Multiband::new(sr), amt: 0.0, warm: 0.0, air: Biquad::default(), low: Biquad::default(), last: [0.0; 2], down: [Biquad::default(); 2], sr } } }
+impl Proc for Sweet {
+    fn set(&mut self, p: &Params, _: f32) {
+        let a = num(p, "amount").clamp(0.0, 1.0);
+        self.amt = a;
+        // threshold and makeup of each band, warmth, low and high lift, at full
+        let (th, up, warm, low, air) = match text(p, "mode") { "b" => ([-22.0, -26.0, -30.0], [5.0, 4.0, 6.5], 0.25, 0.0, 3.5), "c" => ([-28.0, -24.0, -24.0], [8.0, 4.5, 4.0], 0.5, 3.0, 0.5), "d" => ([-32.0, -32.0, -32.0], [9.0, 9.0, 9.0], 0.8, 1.5, 2.0), _ => ([-20.0, -20.0, -20.0], [4.5, 4.0, 4.5], 0.15, 1.0, 1.0) };
+        self.mb.knobs(160.0, 3200.0, 1.0 + 3.0 * a, th, up.map(|x: f32| x * a));
+        self.warm = warm * a;
+        self.low.c = Coef::new(Shape::LowShelf, 90.0, 1.0, low * a, self.sr);
+        self.air.c = Coef::new(Shape::HighShelf, 9000.0, 1.0, air * a, self.sr);
+        for f in &mut self.down { f.c = Coef::new(Shape::Low, self.sr * 0.45, -1.0, 0.0, self.sr * 4.0); }
+    }
+    fn run(&mut self, l: &mut [f32], r: &mut [f32], cx: &Ctx) {
+        self.mb.run(l, r, cx);
+        for i in 0..l.len() { for (c, x) in [&mut l[i], &mut r[i]].into_iter().enumerate() {
+            let v = self.air.tick(c, self.low.tick(c, *x));
+            let mut y = 0.0;
+            for s in 1..=4 { let z = self.last[c] + (v - self.last[c]) * s as f32 / 4.0; let z = self.down[0].tick(c, z + (soft(z * 1.6) / 1.35 - z) * self.warm); y = self.down[1].tick(c, z); }
+            self.last[c] = v;
+            // nothing leaves it above the top
+            *x = if y.abs() > 0.8 { y.signum() * (0.8 + 0.19 * ((y.abs() - 0.8) / 0.19).tanh()) } else { y };
+        } }
+        self.air.flush(); self.low.flush(); for f in &mut self.down { f.flush(); }
+    }
+    fn reduction(&self) -> f32 { self.mb.reduction() * self.amt }
+}
+/// A rounded top, as tubes and tape have.
+pub(crate) fn soft(x: f32) -> f32 { x.tanh() }
 
 struct Ducker { env: f32, peak: f32, amt: f32, a: f32, r: f32, now: f32, sr: f32 }
 impl Proc for Ducker {
@@ -462,37 +503,46 @@ impl Proc for Lofi {
 /* ---- voice: autotune and pitch shift. Two read heads drift through a short delay and jump back by whole periods. */
 const TN: usize = 16384;
 const TA: usize = 2048;
-struct Tune {
-    correct: bool, sr: f32, key: i32, scale: u16, speed: f32, hum: f32, shift: f32, mix: f32,
-    b: [Vec<f32>; 2], w: usize, jn: f32, per: f32, per_at: u64, t: u64, h: [(f32, f32); 2],
-    ab: Vec<f32>, aw: usize, half: f32, hop: usize, filled: usize, win: usize, max_lag: usize, min_lag: usize, d: Vec<f32>,
-    cur: f32, target: f32, unvoiced: u32, last: Option<i32>, lag: usize, frame: Vec<f32>, energy: f32,
-}
-impl Tune {
-    fn new(sr: f32, correct: bool) -> Self {
-        let jn = (sr * 0.03).round();
-        let max_lag = (sr / 2.0 / 75.0) as usize;
-        let win = (sr / 2.0 * 0.0174) as usize;
-        Tune { correct, sr, key: 0, scale: 0xFFF, speed: 0.03, hum: 0.0, shift: 0.0, mix: 1.0, b: [vec![0.0; TN], vec![0.0; TN]], w: 0, jn, per: 0.0, per_at: 0, t: 0, h: [(2.0, jn), (2.0 + jn / 2.0, jn)],
-            ab: vec![0.0; TA], aw: 0, half: 0.0, hop: 0, filled: 0, win, max_lag, min_lag: (sr / 2.0 / 1100.0) as usize, d: vec![0.0; max_lag + 2], cur: 0.0, target: 0.0, unvoiced: 0, last: None, lag: usize::MAX, frame: vec![0.0; win + max_lag + 1], energy: 0.0 }
+/// Listens for the pitch of one voice: YIN over the last 20 ms, on half the sample rate.
+pub(crate) struct Ear { sr: f32, ab: Vec<f32>, aw: usize, half: f32, odd: bool, hop: usize, filled: usize, win: usize, max_lag: usize, min_lag: usize, d: Vec<f32>, lag: usize, frame: Vec<f32>, energy: f32 }
+impl Ear {
+    pub fn new(sr: f32) -> Ear { let mut e = Ear { sr, ab: vec![0.0; TA], aw: 0, half: 0.0, odd: false, hop: 0, filled: 0, win: (sr / 2.0 * 0.0174) as usize, max_lag: 0, min_lag: 0, d: vec![], lag: usize::MAX, frame: vec![], energy: 0.0 }; e.max_lag = (sr / 2.0 / 75.0) as usize; e.d = vec![0.0; e.max_lag + 2]; e.frame = vec![0.0; e.win + e.max_lag + 1]; e.range(1100.0); e }
+    /// The highest pitch to expect.
+    pub fn range(&mut self, high: f32) { self.min_lag = ((self.sr / 2.0 / high) as usize).max(2); }
+    /// Takes the next sample (both sides added). After each look: the pitch, or none when there is no clear one.
+    pub fn hear(&mut self, x: f32) -> Option<Option<f32>> {
+        self.half += x * 0.25;
+        self.odd ^= true;
+        if self.odd { return None; }
+        self.aw = (self.aw + 1) % TA; self.ab[self.aw] = self.half; self.half = 0.0; self.filled += 1; self.hop += 1;
+        let need = self.win + self.max_lag + 1;
+        if self.hop >= 192 && self.filled > need && self.lag == usize::MAX {
+            self.hop = 0;
+            for (j, x) in self.frame.iter_mut().enumerate() { *x = self.ab[(self.aw + TA + 1 - need + j) % TA]; }
+            self.energy = self.frame.iter().map(|x| x * x).sum::<f32>() / need as f32;
+            self.lag = 1;
+        }
+        if self.hop % 4 == 0 { self.step() } else { None }
     }
-    /// YIN over the last 20 ms. The work is split over the hop, so no single block pays for all of it.
-    fn step(&mut self) {
-        if self.lag > self.max_lag { return; }
+    /// The work is split over the hop, so no single block pays for all of it.
+    fn step(&mut self) -> Option<Option<f32>> {
+        if self.lag > self.max_lag { return None; }
         let end = (self.lag + 14).min(self.max_lag + 1);
         while self.lag < end {
             let (a, b) = (&self.frame[..self.win], &self.frame[self.lag..self.lag + self.win]);
             self.d[self.lag] = a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum();
             self.lag += 1;
         }
-        if self.lag > self.max_lag { let f = self.pick(); self.found(f); self.lag = usize::MAX; }
+        if self.lag <= self.max_lag { return None; }
+        self.lag = usize::MAX;
+        Some(self.pick())
     }
     fn pick(&mut self) -> Option<f32> {
         if self.energy < 1e-5 { return None; }
         let mut run = 0.0;
         self.d[0] = 1.0;
         for l in 1..=self.max_lag { run += self.d[l]; self.d[l] = if run > 0.0 { self.d[l] * l as f32 / run } else { 1.0 }; }
-        let mut l = self.min_lag.max(2);
+        let mut l = self.min_lag;
         while l < self.max_lag {
             if self.d[l] < 0.2 {
                 while l + 1 < self.max_lag && self.d[l + 1] < self.d[l] { l += 1; }
@@ -503,6 +553,27 @@ impl Tune {
             l += 1;
         }
         None
+    }
+}
+/// The notes of a scale, one bit each.
+pub fn scale_bits(name: &str) -> u16 {
+    let s: &[u8] = match name {
+        "major" => &[0, 2, 4, 5, 7, 9, 11], "minor" => &[0, 2, 3, 5, 7, 8, 10], "harmonic" => &[0, 2, 3, 5, 7, 8, 11], "hijaz" => &[0, 1, 4, 5, 7, 8, 10],
+        "majpenta" => &[0, 2, 4, 7, 9], "minpenta" => &[0, 3, 5, 7, 10], "blues" => &[0, 3, 5, 6, 7, 10], "dorian" => &[0, 2, 3, 5, 7, 9, 10], _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    };
+    s.iter().fold(0, |a, n| a | 1 << n)
+}
+
+struct Tune {
+    correct: bool, sr: f32, key: i32, scale: u16, speed: f32, hum: f32, shift: f32, mix: f32,
+    b: [Vec<f32>; 2], w: usize, jn: f32, per: f32, per_at: u64, t: u64, h: [(f32, f32); 2],
+    ear: Ear, cur: f32, target: f32, unvoiced: u32, last: Option<i32>,
+}
+impl Tune {
+    fn new(sr: f32, correct: bool) -> Self {
+        let jn = (sr * 0.03).round();
+        Tune { correct, sr, key: 0, scale: 0xFFF, speed: 0.03, hum: 0.0, shift: 0.0, mix: 1.0, b: [vec![0.0; TN], vec![0.0; TN]], w: 0, jn, per: 0.0, per_at: 0, t: 0, h: [(2.0, jn), (2.0 + jn / 2.0, jn)],
+            ear: Ear::new(sr), cur: 0.0, target: 0.0, unvoiced: 0, last: None }
     }
     fn found(&mut self, f: Option<f32>) {
         let Some(f) = f else { self.unvoiced += 1; if self.unvoiced > 8 { self.target *= 0.8; self.last = None; } return };
@@ -526,28 +597,13 @@ impl Proc for Tune {
         self.mix = num(p, "mix");
         if !self.correct { self.shift = num(p, "semis") + num(p, "fine") / 100.0; return; }
         self.key = num(p, "key") as i32; self.speed = (num(p, "speed") / 1000.0).max(0.0005); self.hum = num(p, "humanize"); self.shift = num(p, "shift");
-        let s: &[u8] = match text(p, "scale") {
-            "major" => &[0, 2, 4, 5, 7, 9, 11], "minor" => &[0, 2, 3, 5, 7, 8, 10], "harmonic" => &[0, 2, 3, 5, 7, 8, 11], "hijaz" => &[0, 1, 4, 5, 7, 8, 10],
-            "majpenta" => &[0, 2, 4, 7, 9], "minpenta" => &[0, 3, 5, 7, 10], "blues" => &[0, 3, 5, 6, 7, 10], "dorian" => &[0, 2, 3, 5, 7, 9, 10], _ => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
-        };
-        self.scale = s.iter().fold(0, |a, n| a | 1 << n);
+        self.scale = scale_bits(text(p, "scale"));
     }
     fn run(&mut self, l: &mut [f32], r: &mut [f32], _: &Ctx) {
         let k = approach(self.speed, self.sr);
         for i in 0..l.len() {
             self.b[0][self.w] = l[i]; self.b[1][self.w] = r[i];
-            self.half += (l[i] + r[i]) * 0.25;
-            if self.w & 1 == 1 {
-                self.aw = (self.aw + 1) % TA; self.ab[self.aw] = self.half; self.half = 0.0; self.filled += 1; self.hop += 1;
-                let need = self.win + self.max_lag + 1;
-                if self.hop >= 192 && self.filled > need && self.lag == usize::MAX {
-                    self.hop = 0;
-                    for (j, x) in self.frame.iter_mut().enumerate() { *x = self.ab[(self.aw + TA + 1 - need + j) % TA]; }
-                    self.energy = self.frame.iter().map(|x| x * x).sum::<f32>() / need as f32;
-                    self.lag = 1;
-                }
-                if self.hop % 4 == 0 { self.step(); }
-            }
+            if let Some(f) = self.ear.hear(l[i] + r[i]) { self.found(f); }
             self.cur += (if self.correct { self.target } else { 0.0 } - self.cur) * k;
             let step = 1.0 - 2f32.powf((self.cur + self.shift) / 12.0);
             let (mut gs, mut o) = (0.0, [0.0; 2]);
@@ -575,7 +631,7 @@ impl Proc for Tune {
 
 /// Runs an effect over a whole recording, for making sounds and for tests.
 pub fn offline(f: &mut dyn Proc, l: &mut [f32], r: &mut [f32], bpm: f32) {
-    for (a, b) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)) { f.run(a, b, &Ctx { when: Default::default(), bpm, side: None }); }
+    for (a, b) in l.chunks_mut(BLOCK).zip(r.chunks_mut(BLOCK)) { f.run(a, b, &Ctx { when: Default::default(), bpm, side: None, keys: None }); }
 }
 
 #[cfg(test)]

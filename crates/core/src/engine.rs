@@ -47,17 +47,39 @@ impl Eye {
     }
 }
 
+/// How many effects can be looked at closely at once, and how far back.
+pub const LENSES: usize = 4;
+pub const LOOK_BACK: usize = 512;
+/// Every point stands for this many blocks.
+const POINT: u32 = 8;
+/// A close look at one effect, for the pictures in its window: levels in and out, the gain taken, and what `Proc::look` tells.
+pub struct Lens { key: AtomicU64, at: AtomicU32, n: AtomicU32, ring: Vec<[AtomicU32; 5]> }
+impl Lens {
+    fn new() -> Lens { let z = || AtomicU32::new(0); Lens { key: AtomicU64::new(0), at: z(), n: z(), ring: (0..LOOK_BACK).map(|_| std::array::from_fn(|_| z())).collect() } }
+    /// Looks at an effect, by `plan::key` of its id, or at none (0).
+    pub fn watch(&self, key: u64) { if self.key.swap(key, Relaxed) != key { for x in self.ring.iter().flatten() { x.store(0, Relaxed); } } }
+    /// Oldest first: peak in, peak out, dB taken, and the two of `look`.
+    pub fn points(&self) -> Vec<[f32; 5]> { let a = self.at.load(Relaxed) as usize; (1..=LOOK_BACK).map(|i| std::array::from_fn(|k| f32::from_bits(self.ring[(a + i) % LOOK_BACK][k].load(Relaxed)))).collect() }
+    fn see(&self, v: [f32; 5]) {
+        let n = self.n.load(Relaxed);
+        let mut a = self.at.load(Relaxed) as usize;
+        if n == 0 { a = (a + 1) % LOOK_BACK; for x in &self.ring[a] { x.store(0, Relaxed); } self.at.store(a as u32, Relaxed); }
+        self.n.store((n + 1) % POINT, Relaxed);
+        for (k, x) in v.into_iter().enumerate() { let c = &self.ring[a][k]; if k > 2 || x.abs() > f32::from_bits(c.load(Relaxed)).abs() { c.store(x.to_bits(), Relaxed); } }
+    }
+}
+
 pub struct Shared {
     pub playing: AtomicBool, pub recording: AtomicBool, pos: AtomicU64, rec_at: AtomicU64, load: AtomicU32,
     peaks: Vec<[AtomicU32; 2]>, chans: Vec<AtomicU32>, scope: Vec<AtomicU32>, at: AtomicU32, pub input: [AtomicU32; 2], sent: [AtomicU32; 2],
     /// How many samples plugins hold the mix back.
-    pub late: AtomicU32, pub voices: AtomicU32, pub eyes: [Eye; EYES],
+    pub late: AtomicU32, pub voices: AtomicU32, pub eyes: [Eye; EYES], pub lenses: [Lens; LENSES],
 }
 impl Shared {
     fn new() -> Shared {
         let z = || AtomicU32::new(0);
         Shared { playing: AtomicBool::new(false), recording: AtomicBool::new(false), pos: AtomicU64::new(0), rec_at: AtomicU64::new(0), load: z(), peaks: (0..METERS).map(|_| [z(), z()]).collect(), chans: (0..METERS).map(|_| z()).collect(),
-            scope: (0..SCOPE).map(|_| z()).collect(), at: z(), input: [z(), z()], sent: [z(), z()], late: z(), voices: z(), eyes: std::array::from_fn(|_| Eye::new()) }
+            scope: (0..SCOPE).map(|_| z()).collect(), at: z(), input: [z(), z()], sent: [z(), z()], late: z(), voices: z(), eyes: std::array::from_fn(|_| Eye::new()), lenses: std::array::from_fn(|_| Lens::new()) }
     }
     pub fn pos(&self) -> f64 { f64::from_bits(self.pos.load(Relaxed)) }
     /// The beat where the last recording began.
@@ -81,6 +103,8 @@ pub enum Cmd {
     On { ch: u32, pitch: i32, vel: f32 }, Off { ch: u32, pitch: i32 }, Panic,
     Preview(Option<Arc<Sample>>),
     Metronome(bool),
+    /// Notes that are held sound again and again, every so many beats; 0: they do not.
+    Repeat(f64),
     /// Send the microphone to this mixer track, this loud, to hear it (none: not heard).
     Monitor(Option<(usize, f32)>), InputGain(f32),
     /// What other programs get: how loud, and whether the microphone is in it also while it is not heard here.
@@ -121,6 +145,8 @@ pub struct Engine {
     preview: Option<(Arc<Sample>, f64, f32)>, old_preview: Option<Arc<Sample>>,
     metro: bool, click: (f32, f32, f32), // phase, step, level
     mic: Consumer<[f32; 2]>, rec: Producer<f32>, recording: bool, monitor: Option<(usize, f32)>, in_gain: f32,
+    /// Every how many beats held notes sound again, the clock while the song stands, and the notes: channel, key, speed.
+    repeat: f64, tick: f64, down: [Option<(u32, i32, f32)>; 16],
     carry: usize, outl: [f32; BLOCK], outr: [f32; BLOCK],
     send: (f32, f32, bool), sendl: [f32; BLOCK], sendr: [f32; BLOCK], // the gain now, the gain wanted, the voice
 }
@@ -163,7 +189,7 @@ impl Engine {
         let (rp, rc) = RingBuffer::new((sr * 20.0) as usize);
         let shared = Arc::new(Shared::new());
         let bus = (0..BUSES).map(|_| Bus { inl: [0.0; BLOCK], inr: [0.0; BLOCK], clips: [[0.0; BLOCK]; 2], some: false, l: [0.0; BLOCK], r: [0.0; BLOCK], gain: -1.0, pan: 0.0, idle: 0 }).collect();
-        let e = Engine { sr, plan: Box::new(plan), rx, keys, trash: tt, live: None, looper: None, news: np, trial: None, shared: shared.clone(), bus, playing: false, pos: 0.0, len: 4.0, once: false, fresh: false, preview: None, old_preview: None, metro: false, click: (0.0, 0.0, 0.0),
+        let e = Engine { sr, plan: Box::new(plan), rx, keys, trash: tt, live: None, looper: None, news: np, trial: None, shared: shared.clone(), bus, playing: false, pos: 0.0, len: 4.0, once: false, fresh: false, preview: None, old_preview: None, metro: false, click: (0.0, 0.0, 0.0), repeat: 0.0, tick: 0.0, down: [None; 16],
             mic: mc, rec: rp, recording: false, monitor: None, in_gain: 1.0, carry: BLOCK, outl: [0.0; BLOCK], outr: [0.0; BLOCK],
             send: (1.0, 1.0, false), sendl: [0.0; BLOCK], sendr: [0.0; BLOCK] };
         (e, Remote { tx, trash: tr, live: nc, shared, rec: Some(rc), mic: Some(mp), keys: Some(kp) })
@@ -195,6 +221,14 @@ impl Engine {
     }
     fn quiet(&mut self) { for c in &mut self.plan.chans { if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.all_off(); } if let Some(v) = c.rt.as_mut().and_then(|r| r.voices.as_mut()) { v.all_off(); } } }
 
+    /// One short note of the repeat, `off` samples into this block.
+    fn again(&mut self, ch: u32, pitch: i32, vel: f32, off: u32) {
+        let dur = Some(((self.repeat * 60.0 / self.plan.bpm * f64::from(self.sr) * 0.85) as u32).max(1));
+        let Some(c) = self.plan.chans.get_mut(ch as usize) else { return };
+        if let (Some(p), Some(v)) = (&c.patch, c.rt.as_mut().and_then(|r| r.voices.as_mut())) { v.note_on(p, pitch, vel, off, dur); }
+        if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.note_on(pitch, vel, off, dur); }
+    }
+
     /// Lets go of the notes a voice holds, on the channel they began on.
     fn release(&mut self) {
         let Some(l) = &self.live else { return };
@@ -210,15 +244,23 @@ impl Engine {
                 Cmd::Play(b) => { self.quiet(); self.pos = b.max(0.0); if self.recording { self.shared.rec_at.store(self.pos.to_bits(), Relaxed); } self.set_len(self.pos); self.playing = true; self.fresh = true; }
                 Cmd::Stop => { self.playing = false; self.quiet(); }
                 Cmd::Seek(b) => { if self.playing { self.quiet(); } self.pos = b.max(0.0); self.set_len(self.pos); self.fresh = true; }
+                Cmd::On { ch, pitch, vel } if self.repeat > 0.0 => {
+                    // the first one at once; the next ones on the grid
+                    if self.down.iter().all(Option::is_none) { self.tick = 0.0; }
+                    if let Some(s) = self.down.iter_mut().find(|s| s.is_none_or(|s| s.0 == ch && s.1 == pitch)) { *s = Some((ch, pitch, vel)); }
+                    self.again(ch, pitch, vel, 0);
+                }
+                Cmd::Repeat(b) => { if b <= 0.0 { self.down = [None; 16]; } self.repeat = b.max(0.0); }
                 Cmd::On { ch, pitch, vel } => if let Some(c) = self.plan.chans.get_mut(ch as usize) {
                     if let (Some(p), Some(v)) = (&c.patch, c.rt.as_mut().and_then(|r| r.voices.as_mut())) { v.note_on(p, pitch, vel, 0, None); }
                     if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.note_on(pitch, vel, 0, None); }
                 },
+                Cmd::Off { ch, pitch } if self.down.iter().flatten().any(|d| d.0 == ch && d.1 == pitch) => for s in &mut self.down { if s.is_some_and(|d| d.0 == ch && d.1 == pitch) { *s = None; } },
                 Cmd::Off { ch, pitch } => if let Some(c) = self.plan.chans.get_mut(ch as usize) {
                     if let (Some(p), Some(v)) = (&c.patch, c.rt.as_mut().and_then(|r| r.voices.as_mut())) { v.note_off(p, pitch); }
                     if let Some(p) = c.rt.as_mut().and_then(|r| r.plug.as_mut()) { p.note_off(pitch); }
                 },
-                Cmd::Panic => self.quiet(),
+                Cmd::Panic => { self.down = [None; 16]; self.quiet(); }
                 Cmd::Preview(s) => { self.old_preview = None; self.old_preview = std::mem::replace(&mut self.preview, s.map(|s| (s, 0.0, 1.0))).map(|p| p.0); }
                 Cmd::Metronome(on) => self.metro = on,
                 Cmd::Monitor(m) => self.monitor = m,
@@ -313,6 +355,13 @@ impl Engine {
 
         // notes and audio clips that fall in this block
         let bps = self.plan.bpm / 60.0 / f64::from(sr); // beats per sample
+        if self.repeat > 0.0 && self.down.iter().any(Option::is_some) {
+            let x0 = if self.playing { self.pos } else { self.tick };
+            let next = (x0 / self.repeat - 1e-9).ceil() * self.repeat;
+            // the first press has sounded already
+            if next < x0 + N as f64 * bps && (self.playing || next > 0.0) { let off = ((next - x0).max(0.0) / bps) as u32; for (ch, p, v) in self.down.into_iter().flatten() { self.again(ch, p, v, off.min(N as u32 - 1)); } }
+            self.tick += N as f64 * bps;
+        }
         if self.playing {
             let mut at = 0usize;
             while at < N {
@@ -394,7 +443,17 @@ impl Engine {
                     let (mut dl, mut dr) = (l, r);
                     f.dry.run(&mut dl, &mut dr);
                     let side = f.side.filter(|s| *s < n_ins).map(|s| (&self.bus[s].l[..], &self.bus[s].r[..]));
-                    p.run(&mut l, &mut r, &Ctx { when, bpm, side });
+                    let keys = f.keys.map(|c| self.plan.chans.get(c).and_then(|c| c.rt.as_ref()).map_or(0, |rt| {
+                        let mut b = 0u128;
+                        if let Some(v) = &rt.voices { v.each(N as u32, &mut |p, _, _, holds| if holds && (0..128).contains(&p) { b |= 1 << p; }); }
+                        if let Some(v) = &rt.plug { for p in v.held() { b |= 1 << (p & 127); } }
+                        b
+                    }));
+                    let lens = self.shared.lenses.iter().find(|x| x.key.load(Relaxed) == f.key);
+                    let top = |l: &[f32], r: &[f32]| l.iter().chain(r).fold(0f32, |a, x| a.max(x.abs()));
+                    let was = lens.map(|_| top(&l, &r));
+                    p.run(&mut l, &mut r, &Ctx { when, bpm, side, keys });
+                    if let (Some(x), Some(w)) = (lens, was) { let [a, b] = p.look(); x.see([w, top(&l, &r), p.reduction(), a, b]); }
                     for j in 0..N {
                         if !l[j].is_finite() || !r[j].is_finite() { l[j] = 0.0; r[j] = 0.0; }
                         l[j] = dl[j] + (l[j] - dl[j]) * f.mix; r[j] = dr[j] + (r[j] - dr[j]) * f.mix;

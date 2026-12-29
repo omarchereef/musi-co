@@ -13,12 +13,12 @@ const LINKS: [(&str, &str, &str, &str, &str); 4] = [
     ("Instagram · @omar_chereef", "Follow for updates, beats and behind the scenes.", "https://www.instagram.com/omar_chereef/", "#C13584", "heart"),
     ("TikTok · @omar_chereef", "Short videos about Musi-Co and the AI tools Omar builds.", "https://www.tiktok.com/@omar_chereef", "#111111", "note"),
 ];
-const KEYS: [(&str, &[(&str, &str)]); 6] = [
-    ("Windows", &[("F5 · F6 · F7 · F9", "Playlist, channel rack, piano roll, mixer"), ("F8", "Plugin library"), ("Alt+F8", "Browser"), ("Shift+F8", "Sound library"), ("Shift+F4", "Patterns"), ("F3", "Drum pad (its pads have keys of their own)"), ("Shift+F3 · Shift+F2", "Voice Live, looper"), ("Shift+F9", "AI Co-pilot: help with the mix"), ("F11", "AI Co-pilot"), ("F10 · F1", "Settings, shortcuts"), ("Esc", "Let go of what is selected, then close the window in front")]),
-    ("Playing", &[("Space", "Play and stop"), ("L", "Pattern or song"), ("Z to M, Q to O", "Play notes (Ctrl+T turns it on and off)"), ("Alt+↑ ↓", "Octave of those keys"), ("1 to 5 · Q to T", "In the looper: record and play, stop (Shift: clear)"), ("A to F · Z to V", "In the looper: voice effects, loop effects")]),
-    ("Song", &[("The logo · Ctrl+O", "Project library"), ("Ctrl+N", "New project"), ("Ctrl+click · Shift+click · Delete", "In the library: select songs, delete them"), ("Ctrl+S", "Save"), ("Ctrl+Shift+S · Ctrl+Shift+O", "Save or open a .musico file"), ("Ctrl+R · Ctrl+Shift+R", "Export window, master and export"), ("Ctrl+Z · Ctrl+Y", "Undo, redo")]),
-    ("Patterns and channels", &[("F4 · F2", "New pattern, rename it"), ("+ · −", "Next and previous pattern"), ("Ctrl+click · Shift+click", "Select more channels"), ("Drag on empty space", "Select channels in a box"), ("Delete", "Delete the selected channels"), ("Alt+↑ ↓", "Move the channel, when the rack is in front")]),
-    ("Notes and clips", &[("P · D · B · T", "Draw, delete, paint, mute (when the keys don't play notes)"), ("Right-click", "What can be done with it; drag to erase"), ("Ctrl+A · Ctrl+C · Ctrl+V · Delete", "Select all, copy, paste, delete"), ("Ctrl+B", "Repeat what is selected right after itself"), ("Ctrl+Q", "Quantize notes"), ("Arrow keys", "Move what is selected (Shift: an octave)"), ("Ctrl+drag", "Select in a box"), ("Shift+drag", "Copy while moving"), ("Alt while dragging", "Ignore the grid"), ("Ctrl+wheel · Shift+wheel", "Zoom, scroll sideways")]),
+/// What stays as it is, below the shortcuts that can be changed.
+const KEYS: [(&str, &[(&str, &str)]); 5] = [
+    ("Keys that stay", &[("Esc", "Let go of what is selected, then close the window in front"), ("Z to M, Q to O", "Play notes"), ("Ctrl+C · Ctrl+X · Ctrl+V", "Copy, cut, paste"), ("Ctrl+click · Shift+click · Delete", "In the project library: select songs, delete them"), ("Arrow keys", "Move what is selected (Shift: an octave)"), ("1 to 5 · Q to T", "In the looper: record and play, stop (Shift: clear)"), ("A to F · Z to V", "In the looper: voice effects, loop effects")]),
+    ("Channels", &[("Ctrl+click · Shift+click", "Select more channels"), ("Drag on empty space", "Select channels in a box"), ("Alt+↑ ↓", "Move the channel, when the rack is in front")]),
+    ("Notes and clips", &[("Right-click", "What can be done with it; drag to erase"), ("Ctrl+drag", "Select in a box"), ("Shift+drag", "Copy while moving"), ("Alt while dragging", "Ignore the grid"), ("Ctrl+wheel · Shift+wheel", "Zoom, scroll sideways")]),
+    ("Mixer", &[("Drag an effect", "To another place or track (Ctrl: a copy)"), ("Shift+wheel on an effect", "Moves it up or down"), ("Click an empty slot", "Your favourite effects"), ("Alt+click an empty slot", "Every effect, with stars to choose the favourites"), ("Shift+click “+”", "Five more slots")]),
     ("Knobs", &[("Shift while turning", "Finer"), ("Double-click", "Back to its usual value"), ("Right-click", "Type a value")]),
 ];
 const COLOURS: [&str; 16] = ["#FF5A3C", "#FF8A3D", "#E8B04B", "#F2D94E", "#9BD04A", "#4CC38A", "#2FD3B5", "#4FC3F7", "#5B8CFF", "#8C9BFF", "#C98BFF", "#F27BB0", "#FF3CAC", "#E70013", "#A0A4AE", "#6B5B4B"];
@@ -40,7 +40,7 @@ fn hero(ui: &mut Ui, title: &str, about: &str) {
 impl App {
     pub fn keys_ui(&mut self, ui: &mut Ui, body: Rect) {
         let t = th();
-        page(ui, body, |ui| for (g, list) in KEYS {
+        page(ui, body, |ui| { self.keymap_ui(ui); ui.separator(); ui.add_space(6.0); for (g, list) in KEYS {
             ui.label(RichText::new(g).font(bold(12.5)).color(t.muted));
             for (k, s) in list {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 10.0, 21.0), Sense::hover());
@@ -48,7 +48,7 @@ impl App {
                 put_in(ui.painter(), Rect::from_min_max(pos2(r.left() + 205.0, r.top()), r.max), Align::Min, s, ui_font(12.5), t.text);
             }
             ui.add_space(8.0);
-        });
+        } });
     }
     pub fn support_ui(&mut self, ui: &mut Ui, body: Rect) {
         let t = th();

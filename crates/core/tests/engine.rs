@@ -291,3 +291,25 @@ fn an_eye_sees_the_notes_of_a_channel() {
     run(&mut e);
     assert!(r.shared.eyes[1].notes().is_empty() && r.shared.eyes[0].hits()[60] == 0);
 }
+
+#[test]
+fn held_notes_repeat_on_the_grid() {
+    let bank = Bank::new();
+    let mut d = Song::new("t", 120.0);
+    d.add_channel("Keys", NewChannel::Synth("keys", "Marimba"));
+    let (mut e, mut r) = Engine::new(48000.0, Planner::new(48000.0).plan_wait(&d, &bank));
+    let mut hear = |secs: f32| { let mut o = vec![0f32; (secs * 48000.0) as usize * 2]; for b in o.chunks_mut(512) { e.fill(b, 2); } o.chunks(2).map(|x| x[0].abs()).collect::<Vec<f32>>() };
+    // how many times the level jumps up
+    let hits = |v: &[f32]| { let p: Vec<f32> = v.chunks(480).map(|c| c.iter().fold(0f32, |a, x| a.max(*x))).collect(); (0..p.len()).filter(|&i| p[i] > 0.01 && (i == 0 || p[i] > 1.6 * p[i - 1])).count() };
+    r.send(Cmd::Repeat(0.5));
+    r.send(Cmd::On { ch: 0, pitch: 60, vel: 110.0 });
+    // half a beat at 120 is a quarter of a second
+    let n = hits(&hear(2.0));
+    assert!((7..=9).contains(&n), "{n}");
+    r.send(Cmd::Off { ch: 0, pitch: 60 });
+    hear(1.0);
+    assert_eq!(hits(&hear(1.0)), 0);
+    r.send(Cmd::Repeat(0.0));
+    r.send(Cmd::On { ch: 0, pitch: 60, vel: 110.0 });
+    assert_eq!(hits(&hear(1.0)), 1);
+}

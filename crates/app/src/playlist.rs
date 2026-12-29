@@ -115,7 +115,7 @@ impl App {
         if resp.dnd_hover_payload::<Drag>().is_some() { let b = self.snapped(beat); p.rect_stroke(Rect::from_min_size(pos2(bx(b), ty(track) + 1.0), vec2(4.0 * z, TH - 3.0)), 4, Stroke::new(1.5, t.accent), StrokeKind::Inside); }
         if let Some(d) = resp.dnd_release_payload::<Drag>() {
             let b = self.snapped(beat);
-            match &*d { Drag::Pattern(id) => { self.edit(|d| { d.place_pattern(id, b, track); d.mode = "song".into(); }); } Drag::Sound(x) => self.add_clip(x, Some((b, track))), Drag::Inst(k, p) => self.add_inst(k, p), Drag::Fx(_) => {} }
+            match &*d { Drag::Pattern(id) => { self.edit(|d| { d.place_pattern(id, b, track); d.mode = "song".into(); }); } Drag::Sound(x) => self.add_clip(x, Some((b, track))), Drag::Inst(k, p) => self.add_inst(k, p), Drag::Fx(_) | Drag::Slot(..) => {} }
         }
 
         // ruler, track heads, playhead
