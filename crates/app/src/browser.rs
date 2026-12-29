@@ -96,7 +96,7 @@ impl App {
         };
         let leaf = |depth: u8, name: &str, color: Color32, leaf: Leaf, tip: &str| Row { depth, key: None, name: name.into(), glyph: String::new(), color, count: 0, leaf: Some(leaf), tip: tip.into() };
         out.extend(group(0, "song", "Current project", "star", t.amber, 3, &mut || {
-            let mut kids = group(1, "pat", "Patterns", "grid", hex("#FF8A3D"), s.patterns.len(), &mut || s.patterns.iter().map(|p| leaf(2, &p.name, hex(&p.color), Leaf::Pattern(p.id.clone()), "Click to choose it, or drag it to the playlist")).collect());
+            let mut kids = group(1, "pat", "Patterns", "win:patterns", hex("#FF8A3D"), s.patterns.len(), &mut || s.patterns.iter().map(|p| leaf(2, &p.name, hex(&p.color), Leaf::Pattern(p.id.clone()), "Click to choose it, or drag it to the playlist")).collect());
             kids.extend(group(1, "chan", "Channels", "bars", hex("#9BD36A"), s.channels.len(), &mut || s.channels.iter().map(|c| leaf(2, &c.name, hex(&c.color), Leaf::Channel(c.id.clone()), "Click to choose it, double-click to open it")).collect()));
             kids.extend(group(1, "mix", "Mixer", "mixer", t.amber, s.mixer.len(), &mut || s.mixer.iter().enumerate().map(|(i, m)| leaf(2, &if i == 0 { m.name.clone() } else { format!("{i} · {}", m.name) }, t.amber, Leaf::Track(i), "Click to choose this mixer track")).collect()));
             kids
