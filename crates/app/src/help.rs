@@ -14,10 +14,11 @@ const LINKS: [(&str, &str, &str, &str, &str); 4] = [
     ("TikTok · @omar_chereef", "Short videos about Musi-Co and the AI tools Omar builds.", "https://www.tiktok.com/@omar_chereef", "#111111", "note"),
 ];
 /// What stays as it is, below the shortcuts that can be changed.
-const KEYS: [(&str, &[(&str, &str)]); 5] = [
+const KEYS: [(&str, &[(&str, &str)]); 6] = [
     ("Keys that stay", &[("Esc", "Let go of what is selected, then close the window in front"), ("Z to M, Q to O", "Play notes"), ("Ctrl+C · Ctrl+X · Ctrl+V", "Copy, cut, paste"), ("Arrow keys", "Move what is selected (Shift: an octave)"), ("1 to 5 · Q to T", "In the looper: record and play, stop (Shift: clear)"), ("A to F · Z to V", "In the looper: voice effects, loop effects")]),
     ("Channels", &[("Ctrl+click · Shift+click", "Select more channels"), ("Drag on empty space", "Select channels in a box"), ("Alt+↑ ↓", "Move the channel, when the rack is in front")]),
     ("Notes and clips", &[("Right-click", "What can be done with it; drag to erase"), ("Ctrl+drag", "Select in a box"), ("Shift+drag", "Copy while moving"), ("Alt while dragging", "Ignore the grid"), ("Ctrl+wheel · Shift+wheel", "Zoom, scroll sideways")]),
+    ("Curves of effects", &[("Right-click a clip", "Add an effect with a curve under it"), ("Drop an effect on a clip", "The same, from the browser"), ("Right-click a knob", "Shape it in the playlist"), ("Click · drag", "Add a point, move it"), ("Drag the dot on a line", "Bend it"), ("Paint tool (B)", "Draw the curve by hand")]),
     ("Mixer", &[("Drag an effect", "To another place or track (Ctrl: a copy)"), ("Shift+wheel on an effect", "Moves it up or down"), ("Click an empty slot", "Your favourite effects"), ("Alt+click an empty slot", "Every effect, with stars to choose the favourites"), ("Shift+click “+”", "Five more slots")]),
     ("Knobs", &[("Shift while turning", "Finer"), ("Double-click", "Back to its usual value"), ("Right-click", "Type a value")]),
 ];

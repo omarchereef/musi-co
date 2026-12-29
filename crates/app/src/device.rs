@@ -140,8 +140,25 @@ impl App {
                 label(ui);
                 pick(ui, menu, &d.k, list.iter().find(|c| c.id == id).map_or("No channel", |c| &c.name), || std::iter::once("No channel".to_string()).chain(list.iter().map(|c| c.name.clone())).collect()).map(|i| json!(if i == 0 { "" } else { &list[i - 1].id }))
             }
-            _ => labelled(ui, c, &d.k, num, &Range::of(d), &d.label, color).map(|v| json!(v)),
+            _ => match self.turning.clone().filter(|x| musico_core::curve::knob(&x.1, &d.k).is_some()) {
+                Some((id, _, on)) => self.fx_knob(ui, c, &id, d, num, on.contains(&d.k), color).map(|v| json!(v)),
+                None => labelled(ui, c, &d.k, num, &Range::of(d), &d.label, color).map(|v| json!(v)),
+            },
         }
+    }
+
+    /// A knob of an effect. `on`: a curve in the playlist turns it, so the hand can't.
+    #[allow(clippy::too_many_arguments)]
+    fn fx_knob(&mut self, ui: &mut Ui, c: Rect, id: &str, d: &Def, v: f64, on: bool, color: Color32) -> Option<f64> {
+        let (new, ask) = with_curve(ui, |ui| labelled(ui, c, &d.k, v, &Range::of(d), &d.label, color));
+        if ask { self.knob_curve(id, &d.k); return None; }
+        if !on { return new; }
+        let (o, t) = (pos2(c.center().x + 19.0, c.top() + 5.0), th());
+        ui.painter().circle(o, 7.0, t.panel, Stroke::new(1.0, t.accent));
+        ui.painter().line((0..=8).map(|i| { let x = i as f32 / 8.0; o + vec2(x * 8.0 - 4.0, -(x * std::f32::consts::TAU).sin() * 2.5) }).collect(), Stroke::new(1.4, t.accent));
+        const WHY: &str = "A curve in the playlist turns this knob. Change the curve, or mute it.";
+        if new.is_some() && !self.toasts.iter().any(|x| x.0 == WHY) { self.say(WHY); }
+        None
     }
 
     /// The window of an instrument, in the instrument's own colours.
@@ -395,7 +412,10 @@ impl App {
             return;
         }
         let Some(u) = effect(&f.kind) else { put_in(ui.painter(), body, Align::Center, "This effect can't run in this version yet. It stays in the song.", ui_font(13.0), t.muted); return };
-        let p = resolve(u, None, &f.params);
+        let mut p = resolve(u, None, &f.params);
+        let mut wet = f.mix;
+        let on = self.followed(&s, f, &mut p, &mut wet);
+        let wet_on = on.iter().any(|k| k == musico_core::curve::WET);
         if !u.presets.is_empty() && head.right() - x > 90.0 {
             let names: Vec<&String> = u.presets.keys().collect();
             let now = u.presets.iter().find(|(_, v)| v.as_object() == Some(&f.params)).map_or("Presets", |v| v.0);
@@ -414,9 +434,11 @@ impl App {
             if f.kind == "sweet" { out = self.sweet_ui(ui, u, &p, w); self.wins.fit(&Win::Fx(id.into()), ui.min_rect().height() + 18.0); return; }
             let drawn = self.fx_picture(ui, id, &f.kind, &p, w);
             let (at, _) = ui.allocate_exact_size(vec2(w, 0.0), Sense::hover());
+            self.turning = Some((id.into(), f.kind.clone(), on));
             out = self.controls(ui, Rect::from_min_size(at.min, vec2(w - 72.0, 10.0)), u, &p, t.accent);
+            self.turning = None;
             out.extend(drawn);
-            mixv = labelled(ui, Rect::from_min_size(pos2(at.left() + w - 66.0, at.top() + 6.0), vec2(64.0, 74.0)), "mix", f64::from(f.mix), &Range::new(0.0, 1.0, 1.0), "Mix", t.pulse);
+            if let Some(d) = musico_core::curve::knob(&f.kind, musico_core::curve::WET) { mixv = self.fx_knob(ui, Rect::from_min_size(pos2(at.left() + w - 66.0, at.top() + 6.0), vec2(64.0, 74.0)), id, d, f64::from(wet), wet_on, t.pulse); }
             self.wins.fit(&Win::Fx(id.into()), (ui.min_rect().height() + 18.0).max(150.0));
         });
         if !out.is_empty() { self.edit(|d| for (n, v) in out { d.mixer[i].fx[k].params.insert(n, v); }); }

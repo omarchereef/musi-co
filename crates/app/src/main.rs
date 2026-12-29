@@ -8,6 +8,7 @@ mod bidi;
 mod browser;
 mod chordwin;
 mod cloud;
+mod curves;
 mod device;
 mod fxview;
 mod help;

@@ -196,6 +196,7 @@ impl Engine {
         for (m, o) in new.ins.iter_mut().zip(&mut self.plan.ins) { m.clips.follow(&mut o.clips); m.late.follow(&mut o.late); }
         for m in &mut new.ins {
             for f in &mut m.fx {
+                if !f.follows.is_empty() && let Some(o) = self.plan.ins.iter().flat_map(|o| &o.fx).find(|o| o.key == f.key) { for x in &mut f.follows { x.go_on(&o.follows); } }
                 if f.dry.on() && let Some(o) = self.plan.ins.iter_mut().flat_map(|o| &mut o.fx).find(|o| o.key == f.key) { f.dry.follow(&mut o.dry); }
                 if f.proc.is_none() {
                     f.proc = self.plan.ins.iter_mut().flat_map(|o| &mut o.fx).find(|o| o.key == f.key).and_then(|o| o.proc.take());
@@ -427,6 +428,7 @@ impl Engine {
             self.bus[i].idle = if loud { 0 } else { self.bus[i].idle.saturating_add(N as u32) };
             if self.bus[i].idle < (sr * 14.0) as u32 {
                 for f in m.fx.iter_mut().filter(|f| f.on) {
+                    if !f.follows.is_empty() { f.steer(if when.playing { when.beat - f.behind as f64 * bps } else { when.beat }, bpm); }
                     let Some(p) = &mut f.proc else { continue };
                     let (mut dl, mut dr) = (l, r);
                     f.dry.run(&mut dl, &mut dr);

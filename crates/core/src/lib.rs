@@ -1,5 +1,6 @@
 //! Musi-Co without its window: song model and files, instruments, effects, mixer, sequencer, sample packs and export.
 pub mod chords;
+pub mod curve;
 pub mod defs;
 pub mod dsp;
 pub mod engine;
