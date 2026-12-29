@@ -79,7 +79,7 @@ impl App {
             ui.allocate_rect(ws, Sense::click_and_drag());
             shade(ui.painter(), ws, 0, mix(t.ws1, Color32::BLACK, 0.12), t.ws2);
             let top = Rect::from_min_size(ws.min + vec2(18.0, 12.0), vec2(ws.width() - 36.0, 34.0));
-            icon(ui.painter(), pos2(top.left() + 10.0, top.center().y), 20.0, "grid", t.accent);
+            icon(ui.painter(), pos2(top.left() + 10.0, top.center().y), 20.0, "win:library", t.accent);
             put(ui.painter(), pos2(top.left() + 30.0, top.center().y), Align2::LEFT_CENTER, "Plugin library", head(17.0), t.text);
             let f = Rect::from_min_size(pos2(top.left() + 190.0, top.top() + 2.0), vec2(320.0, 30.0));
             sunken(ui.painter(), f, 8);

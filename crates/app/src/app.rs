@@ -338,10 +338,12 @@ impl App {
             if (writing && !project) || self.ask.is_some() || self.projects.dialog() { continue; }
             match self.remap(k, &m) {
                 crate::keymap::Press::Same => {} crate::keymap::Press::Nothing => continue,
-                crate::keymap::Press::Do(id) => { if !*repeat { self.deed(id); } continue; }
+                crate::keymap::Press::Do(id) => { if !*repeat && !self.projects.open { self.deed(id); } continue; }
                 crate::keymap::Press::As(a, b) => (k, m) = (a, b),
             }
             if m.command {
+                // the library covers the song: nothing in it changes unseen
+                if self.projects.open && matches!(k, Key::B | Key::K | Key::Q | Key::Y | Key::Z) { continue; }
                 match k {
                     Key::S if m.shift => self.save_file(), Key::S => self.save(), Key::N => self.new_project(), Key::O if m.shift => self.open_file(), Key::O => if self.projects.open { self.projects.open = false; } else { self.library(); }, Key::R if m.shift => { self.open_copilot(2); self.master_wav(); } Key::R => self.wins.toggle(&ctx, Win::Export),
                     Key::Z if m.shift => { self.doc.redo(); } Key::Z => { if !self.doc.undo() { self.say("Nothing to undo"); } } Key::Y => { self.doc.redo(); }
