@@ -22,6 +22,9 @@ pub fn uid() -> String {
     format!("{:08x}", u32::from_le_bytes(b))
 }
 
+/// Marks a song made, or once opened, by a version that evens out the recorded instruments ("Even level").
+const EVEN: &str = "even_hits";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Song {
     pub format: u32,
@@ -311,7 +314,7 @@ impl Song {
                 ..Default::default()
             },
             current_pattern: String::new(),
-            extra: Map::new(),
+            extra: Map::from_iter([(EVEN.to_string(), Value::Bool(true))]),
         };
         d.current_pattern = d.add_pattern(None);
         d
@@ -321,6 +324,11 @@ impl Song {
         let mut d = Song::new(name, bpm);
         for (n, s) in [("Kick", "Kick"), ("Snare", "Snare"), ("Hi-Hat", "Hat"), ("Clap", "Clap")] { d.add_channel(n, NewChannel::Sampler(&format!("pack:Musi Trap/{s}.wav"))); }
         d
+    }
+    /// A song from before "Even level" keeps its sound: the recorded instruments it already has stay as loud, note by note, as they were mixed.
+    pub fn keep_old_levels(&mut self) {
+        if self.extra.insert(EVEN.into(), Value::Bool(true)).is_some() { return; }
+        for c in &mut self.channels { if c.kind == "synth" && c.synth.as_deref() == Some("real") { c.params.entry("even".to_string()).or_insert(0.into()); } }
     }
     /// A song with a drum kit and four beats, for the tests.
     pub fn starter(name: &str, bpm: f64) -> Song {

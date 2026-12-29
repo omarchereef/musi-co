@@ -113,16 +113,47 @@ impl Squeeze {
         (self.b[0][self.w] * g, self.b[1][self.w] * g)
     }
 }
-struct Comp { s: Squeeze, limit: bool, pre: f32, post: f32, sr: f32 }
-impl Comp { fn new(sr: f32, limit: bool) -> Comp { Comp { s: Squeeze::new(sr), limit, pre: 1.0, post: 1.0, sr } } }
+/// Sees peaks come while they wait in the limiter, and has the gain down by the time they leave: a peak never gets over `top`.
+/// The lowest gain that the waiting samples need, then its mean over the same stretch, so it moves without a click.
+struct Wall { look: usize, low: Vec<(u32, f32)>, from: usize, n: usize, mean: Vec<f32>, sum: f64, at: usize, t: u32, g: f32 }
+impl Wall {
+    fn new(look: usize) -> Wall { Wall { look, low: vec![(0, 0.0); look + 2], from: 0, n: 0, mean: vec![1.0; look], sum: look as f64, at: 0, t: 0, g: 1.0 } }
+    /// `need`: the gain that brings the sample now coming in under the top. Returns the gain for the one that leaves.
+    fn tick(&mut self, need: f32, back: f32) -> f32 {
+        let cap = self.low.len();
+        while self.n > 0 && self.low[(self.from + self.n - 1) % cap].1 >= need { self.n -= 1; }
+        self.low[(self.from + self.n) % cap] = (self.t, need);
+        self.n += 1;
+        while self.t.wrapping_sub(self.low[self.from].0) as usize > self.look { self.from = (self.from + 1) % cap; self.n -= 1; }
+        self.t = self.t.wrapping_add(1);
+        let low = self.low[self.from].1;
+        self.g = if low < self.g { low } else { self.g + (low - self.g) * back };
+        self.sum += f64::from(self.g) - f64::from(self.mean[self.at]);
+        self.mean[self.at] = self.g;
+        self.at = (self.at + 1) % self.mean.len();
+        (self.sum / self.mean.len() as f64) as f32
+    }
+}
+struct Comp { s: Squeeze, wall: Option<Wall>, top: f32, limit: bool, pre: f32, post: f32, sr: f32 }
+impl Comp { fn new(sr: f32, limit: bool) -> Comp { let s = Squeeze::new(sr); Comp { wall: limit.then(|| Wall::new(s.look)), s, top: 1.0, limit, pre: 1.0, post: 1.0, sr } } }
 impl Proc for Comp {
     fn set(&mut self, p: &Params, _: f32) {
         let g = |k| num(p, k);
-        if self.limit { self.pre = db(g("gain")); self.s.set(g("threshold"), 20.0, 0.0, 0.001, g("release"), self.sr); }
+        if self.limit { self.pre = db(g("gain")); self.s.set(g("threshold"), 20.0, 0.0, 0.001, g("release"), self.sr); self.top = db(g("threshold").max(-1.0)); }
         else { self.post = db(g("makeup")); self.s.set(g("threshold"), g("ratio"), g("knee"), g("attack"), g("release"), self.sr); }
     }
     fn run(&mut self, l: &mut [f32], r: &mut [f32], _: &Ctx) {
-        for i in 0..l.len() { let (a, b) = self.s.tick(l[i] * self.pre, r[i] * self.pre); l[i] = a * self.post; r[i] = b * self.post; }
+        for i in 0..l.len() {
+            let (x, y) = (l[i] * self.pre, r[i] * self.pre);
+            let (a, b) = self.s.tick(x, y);
+            // what the squeeze lets through too loud is brought under the top; everything else passes as it is
+            let g = self.wall.as_mut().map_or(self.post, |w| {
+                let full = self.s.makeup;
+                let g = w.tick((self.top / (x.abs().max(y.abs()) * full).max(1e-9)).min(1.0), self.s.rl);
+                (g / db(-self.s.gr)).min(1.0)
+            });
+            l[i] = a * g; r[i] = b * g;
+        }
     }
     fn reduction(&self) -> f32 { self.s.gr }
 }
@@ -658,6 +689,26 @@ mod tests {
                 assert!(rms(&l) < 0.01, "{k} never ends: {}", rms(&l));
             }
         }
+    }
+    /// Nothing gets out over the ceiling, however sudden, and what is quieter passes as it always did.
+    #[test]
+    fn the_limiter_is_a_wall() {
+        let u = crate::defs::effect("limiter").unwrap();
+        let bursts = |a: f32| (0..96000).map(|i| { let t = i as f32 / SR; 0.2 * (TAU * 220.0 * t).sin() + if (t * 4.0).fract() < 0.004 { a * (TAU * 1500.0 * t).sin() } else { 0.0 } }).collect::<Vec<f32>>();
+        for (th, top) in [(-1.0, -1.0), (0.0, 0.0), (-6.0, -1.0)] { for x in [sine(220.0, 96000, 4.0), sine(50.0, 96000, 1.5), bursts(4.0)] {
+            let mut f = make("limiter", &resolve(u, None, serde_json::json!({"threshold": th}).as_object().unwrap()), SR, 120.0).unwrap();
+            let (mut l, mut r) = (x.clone(), x);
+            offline(&mut *f, &mut l, &mut r, 120.0);
+            let peak = l.iter().fold(0f32, |a, x| a.max(x.abs()));
+            assert!(peak <= db(top) * 1.0001 && peak > 0.5, "{th}: {peak}");
+        } }
+        let (mut f, mut s) = (Comp::new(SR, true), Squeeze::new(SR));
+        f.set(&resolve(u, None, &Params::new()), 120.0);
+        s.set(-1.0, 20.0, 0.0, 0.001, 0.05, SR);
+        let (mut l, x) = (sine(220.0, 48000, 0.6), sine(220.0, 48000, 0.6));
+        let mut r = l.clone();
+        offline(&mut f, &mut l, &mut r, 120.0);
+        for (i, x) in x.iter().enumerate() { assert!((s.tick(*x, *x).0 - l[i]).abs() < 1e-4, "{i}"); }
     }
     #[test]
     fn pitch_moves_an_octave_up() {

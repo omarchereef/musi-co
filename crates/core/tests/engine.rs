@@ -38,7 +38,10 @@ fn every_preset_of_every_instrument_sounds_and_ends() {
     std::thread::scope(|s| for part in all.chunks(all.len().div_ceil(4)) {
         let bank = &bank;
         s.spawn(move || for (k, p) in part {
-            let (l, r) = render(&one(k, p, 60), bank, None, SR, 14.0, |_| true).unwrap();
+            let mut d = one(k, p, 60);
+            // the tone is much louder than the recordings it stands for
+            d.channels[0].params.insert("even".into(), json!(0));
+            let (l, r) = render(&d, bank, None, SR, 14.0, |_| true).unwrap();
             assert!(l.iter().chain(&r).all(|x| x.is_finite()), "{k}/{p}");
             let peak = l.iter().fold(0f32, |a, x| a.max(x.abs()));
             assert!(peak > 0.01 && peak < 1.0, "{k}/{p} peaks at {peak}");
@@ -46,6 +49,21 @@ fn every_preset_of_every_instrument_sounds_and_ends() {
         });
     });
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A plucked string is in tune on every key, not only where a whole number of samples fits.
+#[test]
+fn strings_are_in_tune_on_every_key() {
+    let bank = Bank::new();
+    for pitch in [40, 55, 62, 67, 73, 79, 84] {
+        let (l, _) = render(&one("pluck", "Oud", pitch), &bank, None, SR, 0.0, |_| true).unwrap();
+        let want = 440.0 * 2f32.powf((pitch - 69) as f32 / 12.0);
+        // how strong a pitch some cents away is in the ringing part
+        let x = &l[9600..38400];
+        let at = |c: f32| { let w = std::f32::consts::TAU * want * 2f32.powf(c / 1200.0) / SR; let (mut a, mut b) = (0f64, 0f64); for (i, x) in x.iter().enumerate() { let h = 0.5 - 0.5 * (i as f32 / 28800.0 * std::f32::consts::TAU).cos(); let p = f64::from(w) * i as f64; a += f64::from(x * h) * p.cos(); b += f64::from(x * h) * p.sin(); } a.hypot(b) };
+        let best: i32 = (-40..=40).max_by(|a, b| at(*a as f32).total_cmp(&at(*b as f32))).unwrap();
+        assert!(best.abs() <= 3, "{pitch} is {best} cents off");
+    }
 }
 
 #[test]
@@ -357,4 +375,61 @@ fn held_notes_repeat_on_the_grid() {
     r.send(Cmd::Repeat(0.0));
     r.send(Cmd::On { ch: 0, pitch: 60, vel: 110.0 });
     assert_eq!(hits(&hear(1.0)), 1);
+}
+
+/// Neighbouring notes of a recorded instrument are as loud as each other in new channels; older songs stay as they were mixed.
+#[test]
+fn recorded_notes_are_evened_out() {
+    let dir = std::env::temp_dir().join(format!("musico-notes-{}", uid()));
+    let bank = Bank::new();
+    bank.set_roots(Roots { song: dir.clone(), data: vec![dir.clone()] });
+    bank.set_fetch(std::sync::Arc::new(|_: &str, to: &std::path::Path| {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        musico_core::sample::write_wav(to, &(0..24000).map(|i| (i as f32 * 0.05).sin() * 0.01).collect::<Vec<_>>(), None, 48000)
+    }));
+    let peak = |d: &Song| render(d, &bank, None, SR, 1.0, |_| true).unwrap().0.iter().fold(0f32, |a, x| a.max(x.abs()));
+    let i = musico_core::real::find("vibes").unwrap();
+    for z in [&i.zones[0], &i.zones[3]] {
+        let mut d = one("real", "Vibraphone", z.n);
+        let new = peak(&d);
+        // the same song as an earlier version wrote it
+        d.extra.remove("even_hits");
+        d.keep_old_levels();
+        let old = peak(&d);
+        assert!(old > 0.0 && (20.0 * (new / old).log10() - z.up).abs() < 0.1, "{} {old} {new}", z.n);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn quiet_recorded_hits_are_raised_but_old_songs_keep_theirs() {
+    let home = std::env::temp_dir().join(format!("musico-even-{}", uid()));
+    let bank = Bank::new();
+    bank.set_roots(Roots { song: home.clone(), data: vec![home.clone()] });
+    bank.set_fetch(std::sync::Arc::new(|_: &str, to: &std::path::Path| {
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        musico_core::sample::write_wav(to, &(0..24000).map(|i| (i as f32 * 0.05).sin() * 0.01).collect::<Vec<_>>(), None, 48000)
+    }));
+    let peak = |d: &Song| render(d, &bank, None, SR, 3.0, |_| true).unwrap().0.iter().fold(0f32, |a, x| a.max(x.abs()));
+    // key 48 of the bendir was recorded very quietly, key 50 was not
+    let (soft, hard) = (one("real", "Frame Drum · Bendir", 48), one("real", "Frame Drum · Bendir", 50));
+    let (a, b) = (peak(&soft), peak(&hard));
+    assert!((20.0 * (a / b).log10() - 27.0).abs() < 0.5, "{a} {b}");
+
+    // the same song as an earlier version wrote it, without the mark
+    let dirs = Dirs { own: home.join("own"), old: home.join("old") };
+    let old = dirs.old.join("projects/Old_1");
+    std::fs::create_dir_all(&old).unwrap();
+    let mut v = serde_json::to_value(&soft).unwrap();
+    v.as_object_mut().unwrap().remove("even_hits").unwrap();
+    std::fs::write(old.join("project.json"), v.to_string()).unwrap();
+    let mut doc = Doc::import_old(&dirs, &old).unwrap();
+    assert!((peak(doc.song()) / b - 1.0).abs() < 0.01);
+    // an instrument added to it afterwards is new, and stays so when the song is opened again
+    doc.edit(|d| { d.add_channel("n", NewChannel::Synth("real", "Congas")); });
+    doc.save().unwrap();
+    let again = Doc::open(&doc.folder).unwrap();
+    let even: Vec<_> = again.song().channels.iter().map(|c| c.params.get("even").cloned()).collect();
+    assert_eq!(even, [Some(json!(0)), None]);
+    std::fs::remove_dir_all(home).unwrap();
 }

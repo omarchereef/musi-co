@@ -120,7 +120,9 @@ enum Route { Filter, Amp, Out }
 #[derive(Default)]
 struct Player { smp: Option<Arc<Sample>>, pos: f64, rate: f64, reverse: bool, looped: Option<f64> }
 #[derive(Default)]
-struct Pluck { on: bool, buf: Vec<f32>, n: usize, i: usize, decay: f32, fade: f32, l: f32, r: f32 }
+struct Pluck { on: bool, buf: Vec<f32>, n: usize, i: usize, decay: f32, fade: f32, l: f32, r: f32,
+    /// Holds the string back by a part of a sample, so that it is in tune: how much, and what went in and came out last.
+    tune: f32, was: [f32; 2] }
 
 pub struct Voice {
     pub on: bool,
@@ -316,7 +318,10 @@ impl Voice {
             for j in 0..n {
                 let k = if p.i + 1 == p.n { 0 } else { p.i + 1 };
                 let s = p.buf[p.i];
-                p.buf[p.i] = (s + p.buf[k]) * 0.5 * p.decay;
+                let x = (s + p.buf[k]) * 0.5 * p.decay;
+                let y = p.tune * (x - p.was[1]) + p.was[0];
+                p.was = [x, y];
+                p.buf[p.i] = y;
                 p.i = k;
                 if self.released { p.fade *= 0.9985; }
                 l[j] += s * p.fade * p.l;
@@ -449,11 +454,12 @@ impl Voices {
             Kind::Real => {
                 let Some((n, s)) = patch.keys.as_ref().and_then(|k| k.pick(pitch)).filter(|k| k.1.l.len() > 1) else { v.on = false; return };
                 let kit = patch.keys.as_ref().is_some_and(|k| k.kit);
+                let up = if g("even") > 0.5 { patch.keys.as_ref().map_or(1.0, |k| k.gain(n)) } else { 1.0 };
                 let semis = if kit { 0.0 } else { pf - n as f32 } + g("pitch") + g("fine") / 100.0;
                 let off = (f64::from(g("start")) * f64::from(s.sr)).min(s.l.len() as f64 * 0.5);
                 v.ply = Player { smp: Some(s.clone()), pos: off, rate: 2f64.powf(f64::from(semis) / 12.0) * f64::from(s.sr) / f64::from(sr), reverse: false, looped: None };
                 if g("tone") < 0.995 { v.filter(Shape::Low, 200.0 * 100f32.powf(g("tone")), 0.5, 0.0, sr); }
-                v.amp = Adsr::new(g("attack").max(0.002), 1.0, 1.0, vel.powf(1.0 + g("velsens") * 1.5) * g("volume"), sr);
+                v.amp = Adsr::new(g("attack").max(0.002), 1.0, 1.0, vel.powf(1.0 + g("velsens") * 1.5) * g("volume") * up, sr);
                 v.rel = if kit { g("release").max(0.6) } else { g("release") };
                 if kit || g("hold") < 0.5 { v.hold = v.hold.map(|_| u32::MAX); }
             }
@@ -546,7 +552,11 @@ impl Voices {
             }
             Kind::Pluck => {
                 let f = mtof(pf);
-                let n = ((sr / f).round() as usize).clamp(2, v.plk.buf.len().max(2));
+                // once around takes half a sample less than the buffer is long; what is missing to the note is held back
+                let round = sr / f + 0.5;
+                let n = ((round - 0.2) as usize).clamp(2, v.plk.buf.len().max(2));
+                let rest = (round - n as f32).clamp(0.2, 1.2);
+                (v.plk.tune, v.plk.was) = ((1.0 - rest) / (1.0 + rest), [0.0; 2]);
                 if v.plk.buf.len() < n { v.on = false; return; }
                 let a = g("bright").clamp(0.01, 0.99);
                 let mut y = 0.0;
