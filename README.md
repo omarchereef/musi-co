@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/icon.png" width="120" alt="Musi-Co logo"></p>
 <h1 align="center">Musi-Co</h1>
 <p align="center"><b>A free, open-source music studio for Windows, with an FL Studio-style workflow.</b><br>
-Channel rack · playlist · piano roll · mixer · drum pad · Voice Live · looper · 14 built-in instruments · 19 effects · 12 sample packs · 31 beat templates · recording · VST3 · ASIO · mix assistant &amp; mastering · built-in MCP for AI agents.<br>
+Channel rack · playlist · piano roll · mixer · drum pad · Voice Live · looper · 14 built-in instruments · 22 effects · 12 sample packs · 31 beat templates · recording · VST3 · ASIO · mix assistant &amp; mastering · built-in MCP for AI agents.<br>
 Written in Rust from top to bottom: its own audio engine and interface, with no browser inside.</p>
 
 <p align="center">
@@ -46,6 +46,12 @@ Coming from Musi-Co 0.7? It takes the place of the old program, and your songs s
 **Channel rack (F6)**, **playlist (F5)**, **piano roll (F7)** and **mixer (F9)**, with PAT / SONG mode, patterns, the typing keyboard and the same shortcuts as FL Studio. Windows move from anywhere on their title bar, resize from **every edge and corner**, stick to each other, and **snap like Windows 11**: drop one on a side to fill half the screen, on a corner for a quarter, or on the top to maximize.
 
 <p align="center"><img src="docs/piano.webp" width="100%" alt="Piano roll with chords"></p>
+
+### 🎹 Chords, sound map and stems
+- **Chords** (piano roll): stamp chords with **Ctrl + K**, or let the chord window write a progression in your key, with a rhythm and a mood. The name of the chord you play or draw shows at the top.
+- **Sound map** (Tools): every preset and pack sound as a point, those that sound alike side by side. Click to hear, then add it or give it to the chosen channel.
+- **Split into stems**: right-click an audio clip to take it apart into 4 parts (drums, bass, vocals, other) or 6 (guitar and piano too), each on its own playlist and mixer track. It runs on your computer; the model is downloaded once.
+- **Split by channel** (Patterns): one pattern becomes a pattern for each instrument. **Import a MIDI file** (File) brings its tunes and drums in. **Note repeat** plays held notes on the grid.
 
 ### 🗂️ Project library
 Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. A new song opens empty, ready for your own sounds.
@@ -134,7 +140,11 @@ Like FL Studio: a full-screen library of every generator and effect, grouped by 
 Add your own sample folders in the browser. Every browser folder has its own **folder icon, color and symbol**, which you can change in the icon library.
 
 ### 🎚️ Mixer
-Insert tracks with pan, volume, mute, solo, routing and recording, and **10 FL-style effect slots** per track, each with its own mix knob. **19 built-in effects**: EQ, compressor, multiband, limiter, gate, de-esser, sidechain ducker, reverb, delay, chorus, phaser, flanger, tremolo, drive, lo-fi, filter, stereo width, autotune and pitch.
+Insert tracks with pan, volume, mute, solo, routing and recording, and **up to 25 FL-style effect slots** per track, each with its own mix knob. Drag an effect to another place or track (Ctrl copies it), or move it with Shift + wheel. An empty slot offers your favourite effects first. **22 built-in effects**: EQ, compressor, multiband, limiter, gate, de-esser, sidechain ducker, reverb, delay, chorus, phaser, flanger, tremolo, drive, lo-fi, filter, stereo width, autotune, pitch, and:
+
+- **Musi Pressure**: a mastering compressor with eleven characters, threshold and gain that can set themselves, and a picture of what it does.
+- **Musi Pitch Rider**: moves a voice, live, to the notes you play or to a key and scale, with harmonies, glide and vibrato.
+- **Musi Sweetener**: one knob that makes a track fuller and louder, with a character to choose.
 
 ### 🔌 VST3 and audio
 - **Your VST3 instruments and effects**, live and in exports. Each plugin runs in a process of its own, so one that crashes does not take your song with it.
@@ -171,7 +181,10 @@ Musi-Co looks at this repository's releases when it starts, and the bell in the 
 | Move the selected channel | Alt + ↑ / Alt + ↓ |
 | Duplicate the selected clip | Ctrl + B |
 | Undo · redo · save · export | Ctrl + Z · Ctrl + Y · Ctrl + S · Ctrl + R |
+| Stamp a chord (piano roll) | Ctrl + K |
 | Move a window without snapping | Alt + drag |
+
+Press **F1** to see them all, and click one to put it on another key.
 
 ---
 
@@ -202,7 +215,7 @@ installer/      the Windows installer
 ## Credits
 Real instrument samples (CC0, public domain): [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) and [VCSL](https://github.com/sgossner/VCSL) by Versilian Studios, and [FreePats](https://freepats.zenvoid.org/) FSBS electric guitars. Freesound sounds keep their own licenses; Musi-Co writes the credits to `sounds/freesound/CREDITS.txt`.
 
-Interface: [egui](https://github.com/emilk/egui). Sound card: [cpal](https://github.com/RustAudio/cpal). Pitch model: [SwiftF0](https://github.com/lars76/swift-f0) (MIT). Fonts: Inter, Space Grotesk, JetBrains Mono and IBM Plex Sans Arabic (OFL).
+Interface: [egui](https://github.com/emilk/egui). Sound card: [cpal](https://github.com/RustAudio/cpal). Pitch model: [SwiftF0](https://github.com/lars76/swift-f0) (MIT). Stems: [Demucs](https://github.com/facebookresearch/demucs) by Meta (MIT), [in ONNX form](https://huggingface.co/StemSplitio) by StemSplit, run by [ONNX Runtime](https://onnxruntime.ai) (MIT). Fonts: Inter, Space Grotesk, JetBrains Mono and IBM Plex Sans Arabic (OFL).
 
 ASIO is a trademark and software of Steinberg Media Technologies GmbH.
 
