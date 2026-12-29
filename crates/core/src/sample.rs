@@ -30,13 +30,51 @@ impl Sample {
     }
 }
 
+/// Some programs write a WAV whose format chunk is longer than it should be, and symphonia refuses those.
+/// This gives such a file without the extra bytes, or none for every other file, which is read as it is.
+fn plain_wav(f: &mut std::fs::File) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let len = f.metadata()?.len();
+    let (mut head, mut at, mut long) = ([0u8; 12], 12u64, None);
+    if len >= 12 { f.read_exact(&mut head)?; }
+    if &head[..4] == b"RIFF" && &head[8..] == b"WAVE" {
+        // the format chunk is not always the first one
+        while at + 10 <= len {
+            let mut c = [0u8; 10];
+            f.seek(SeekFrom::Start(at))?;
+            f.read_exact(&mut c)?;
+            let n = u32_at(&c, 4);
+            if &c[..4] == b"fmt " {
+                // 1 = whole numbers, 3 = floats: the first 16 bytes say all there is to know about them
+                if matches!(c[8..], [1 | 3, 0]) && n > 16 && !matches!(n, 18 | 40) { long = Some((at as usize, n as usize)); }
+                break;
+            }
+            at += 8 + u64::from(n) + u64::from(n % 2);
+        }
+    }
+    f.rewind()?;
+    let Some((at, n)) = long else { return Ok(None) };
+    let mut b = Vec::with_capacity(len as usize);
+    f.read_to_end(&mut b)?;
+    f.rewind()?;
+    let (from, to) = (at + 24, at + 8 + n + n % 2);
+    if to > b.len() { return Ok(None); }
+    b.drain(from..to);
+    b[at + 4..at + 8].copy_from_slice(&16u32.to_le_bytes());
+    let all = u32_at(&b, 4).saturating_sub((to - from) as u32);
+    b[4..8].copy_from_slice(&all.to_le_bytes());
+    Ok(Some(b))
+}
+
 pub fn decode(path: &Path) -> Result<Sample, String> {
     use symphonia::core::{codecs::audio::AudioDecoderOptions, errors::Error, formats::{TrackType, probe::Hint}, io::MediaSourceStream};
     let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.file_name().unwrap_or_default().to_string_lossy());
-    let file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let mut file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let plain = plain_wav(&mut file).map_err(|e| err(&e))?;
     let mut hint = Hint::new();
     if let Some(x) = path.extension().and_then(|x| x.to_str()) { hint.with_extension(x); }
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mss = MediaSourceStream::new(match plain { Some(b) => Box::new(std::io::Cursor::new(b)), None => Box::new(file) }, Default::default());
     let mut fmt = symphonia::default::get_probe().probe(&hint, mss, Default::default(), Default::default()).map_err(|e| err(&e))?;
     let track = fmt.default_track(TrackType::Audio).ok_or_else(|| err(&"no sound in this file"))?;
     let id = track.id;
@@ -210,5 +248,43 @@ mod root_tests {
         let mut x = 7u32;
         let noise: Vec<f32> = (0..48000).map(|_| { x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); x as f32 / u32::MAX as f32 - 0.5 }).collect();
         assert_eq!(Sample { l: noise, r: None, sr: 48000.0 }.root(), None);
+    }
+}
+
+#[cfg(test)]
+mod wav_tests {
+    use super::*;
+    /// A stereo WAV of 100 frames: left is 0.5, right is -0.25.
+    fn wav(tag: u16, before: &[u8], extra: &[u8]) -> Vec<u8> {
+        let (bits, one): (u16, fn(f32) -> Vec<u8>) = if tag == 3 { (32, |x| x.to_le_bytes().to_vec()) } else { (16, |x| ((x * 32768.0) as i16).to_le_bytes().to_vec()) };
+        let mut b = b"WAVE".to_vec();
+        b.extend(before);
+        b.extend(b"fmt ");
+        b.extend((16 + extra.len() as u32).to_le_bytes());
+        for x in [tag, 2] { b.extend(x.to_le_bytes()); }
+        for x in [44100u32, 44100 * u32::from(bits) / 4] { b.extend(x.to_le_bytes()); }
+        for x in [bits / 4, bits] { b.extend(x.to_le_bytes()); }
+        b.extend(extra);
+        if extra.len() % 2 == 1 { b.push(0); }
+        let d: Vec<u8> = (0..100).flat_map(|_| [one(0.5), one(-0.25)].concat()).collect();
+        b.extend(b"data");
+        b.extend((d.len() as u32).to_le_bytes());
+        b.extend(d);
+        [b"RIFF".to_vec(), (b.len() as u32).to_le_bytes().to_vec(), b].concat()
+    }
+    #[test]
+    fn a_wav_with_a_long_format_chunk_is_read() {
+        let f = std::env::temp_dir().join(format!("musico-wav-{}.wav", std::process::id()));
+        // four extra bytes are what the recordings of the darbuka have
+        for tag in [1, 3] { for before in [&b""[..], b"JUNK\x04\0\0\0abcd"] { for extra in [&[][..], &[0; 2], &[0; 4], &[0; 5], &[0; 34]] {
+            std::fs::write(&f, wav(tag, before, extra)).unwrap();
+            let s = decode(&f).unwrap_or_else(|e| panic!("format {tag}, {} before, {} extra: {e}", before.len(), extra.len()));
+            assert_eq!((s.l.len(), s.sr), (100, 44100.0));
+            assert!(s.l.iter().all(|x| *x == 0.5) && s.r.unwrap().iter().all(|x| *x == -0.25));
+        } } }
+        // cut short in the middle of the format chunk: an error, not a crash
+        let w = wav(1, b"", &[0; 4]);
+        for n in [0, 5, 12, 20, 22, 38, 40] { std::fs::write(&f, &w[..n]).unwrap(); assert!(decode(&f).is_err()); }
+        std::fs::remove_file(&f).unwrap();
     }
 }

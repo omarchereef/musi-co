@@ -22,6 +22,9 @@ pub fn uid() -> String {
     format!("{:08x}", u32::from_le_bytes(b))
 }
 
+/// Marks a song made, or once opened, by a version that raises quiet recorded hits ("Even hits").
+const EVEN: &str = "even_hits";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Song {
     pub format: u32,
@@ -321,7 +324,7 @@ impl Song {
                 ..Default::default()
             },
             current_pattern: String::new(),
-            extra: Map::new(),
+            extra: Map::from_iter([(EVEN.to_string(), Value::Bool(true))]),
         };
         d.current_pattern = d.add_pattern(None);
         d
@@ -331,6 +334,11 @@ impl Song {
         let mut d = Song::new(name, bpm);
         for (n, s) in [("Kick", "Kick"), ("Snare", "Snare"), ("Hi-Hat", "Hat"), ("Clap", "Clap")] { d.add_channel(n, NewChannel::Sampler(&format!("pack:Musi Trap/{s}.wav"))); }
         d
+    }
+    /// A song from before "Even hits" keeps its sound: the hits it already has stay as quiet as they were.
+    pub fn keep_old_hits(&mut self) {
+        if self.extra.insert(EVEN.into(), Value::Bool(true)).is_some() { return; }
+        for c in &mut self.channels { if c.kind == "synth" && crate::real::of(c).is_some_and(|i| i.kit()) { c.params.entry("even".to_string()).or_insert(0.into()); } }
     }
     /// A song with a drum kit and four beats, for the tests.
     pub fn starter(name: &str, bpm: f64) -> Song {
