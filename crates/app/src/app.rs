@@ -39,7 +39,7 @@ pub enum Ask {
 pub struct Export { rx: mpsc::Receiver<Result<(PathBuf, Vec<String>, Option<musico_core::mix::Mastered>), String>>, pub part: Arc<AtomicU32> }
 
 pub struct App {
-    pub ctx: Context, pub dirs: Dirs, pub set: Settings, pub doc: Doc, pub bank: Bank, pub audio: Audio, pub want: Want, pub lists: Lists,
+    pub ctx: Context, pub dirs: Dirs, pub set: Settings, pub doc: Doc, pub bank: Bank, pub audio: Audio, pub want: Want, pub lists: Lists, pub looked: Option<Instant>,
     pub vst: crate::vst::Host, pub shown: HashSet<String>, pub remote: Option<Remote>, pub planner: Planner, pub sr: f32, pub device: String, pub buffer: u32, pub mic: Option<String>, pub trouble: Option<String>,
     pub sent: Option<String>, pub send_trouble: Option<String>, pub sent_levels: [f32; 2],
     synced: (u64, u64), sync_at: Instant, kept: Instant, changed: Option<Instant>,
@@ -90,7 +90,7 @@ impl App {
         let agents = { let c = ctx.clone(); crate::mcp::Agents::start(&dirs, move || c.request_repaint()) };
         let ctx2 = ctx.clone();
         let ace = Arc::new(crate::ace::Engine::find(&dirs, set.get("ace_dir")));
-        let mut a = App { ace, vst, shown: HashSet::new(), ctx, bank: Bank::new(), audio, want, lists: Lists::default(), remote: None, planner: Planner::new(48000.0), sr: 48000.0, device: "Starting…".into(), buffer: 0, mic: None, trouble: None, sent: None, send_trouble: None, sent_levels: [0.0; 2],
+        let mut a = App { ace, vst, shown: HashSet::new(), ctx, bank: Bank::new(), audio, want, lists: Lists::default(), looked: None, remote: None, planner: Planner::new(48000.0), sr: 48000.0, device: "Starting…".into(), buffer: 0, mic: None, trouble: None, sent: None, send_trouble: None, sent_levels: [0.0; 2],
             synced: (0, 0), sync_at: Instant::now(), kept: Instant::now(), changed: None, wins, browser: crate::browser::Browser::new(&ctx2, &dirs, &set), roll: Default::default(), list: Default::default(), rack: Default::default(),
             ch: String::new(), ins: 1, tool: Tool::Draw, snap: set.num("snap").map_or(3, |x| (x as usize).min(SNAPS.len() - 1)), typing: !set.flag("typing_off"), octave: set.num("octave").map_or(4, |x| (x as i32).clamp(0, 8)), metro: set.flag("metronome"), copilot: 0, pane: "General", mic_check: None, held: HashMap::new(), hint: String::new(), hint_at: None, spot: None, arrange: false, toasts, ask: None, rec: None, recording: false, rec_mic: false, rec_since: None, opening: true, inputs: None, in_levels: [0.0; 2], in_peaks: [0.0; 2], rec_notes: HashMap::new(), export: None, projects: Default::default(), voice: crate::voice::Voice::load(dirs.own.join("voicelive.json")), deck: crate::looper::Deck::load(&dirs.own), sounds: crate::sounds::Sounds::new(), agents, assist: Default::default(), update: Default::default(), midi, cloud: Default::default(), pads: Default::default(), shelf: Default::default(), eyes: Default::default(), embeds: vec![], asked: HashMap::new(), covers: vec![], looks: Default::default(), maker: Default::default(), sky: Default::default(), split: Default::default(), keymap: Default::default(), repeat: false, told_repeat: 0.0, turning: None,
             shot_done: Default::default(), cost: vec![], peaks: HashMap::new(), levels: vec![[0.0; 2]; 128], ch_levels: vec![0.0; 128], shot, quitting: false, dirs, set, doc };
@@ -517,6 +517,12 @@ impl App {
         while let Ok(n) = self.audio.news.try_recv() {
             match n {
                 News::Lists(l) => self.lists = l,
+                News::Devices(outs, mics) => {
+                    // the chosen output was not there, and has just been plugged in
+                    let back = !self.want.asio && !self.opening && !self.recording && self.device != self.want.out && !self.lists.outs.contains(&self.want.out) && outs.contains(&self.want.out);
+                    (self.lists.outs, self.lists.mics) = (outs, mics);
+                    if back { self.reopen(); }
+                }
                 News::Opened(o) => {
                     let mut o = *o;
                     if let Some(e) = &o.trouble { self.toasts.push((e.clone(), !o.silent, Instant::now())); }
