@@ -53,6 +53,10 @@ Coming from Musi-Co 0.7? It takes the place of the old program, and your songs s
 - **Split into stems**: right-click an audio clip to take it apart into 4 parts (drums, bass, vocals, other) or 6 (guitar and piano too), each on its own playlist and mixer track. It runs on your computer; the model is downloaded once.
 - **Split by channel** (Patterns): one pattern becomes a pattern for each instrument. **Import a MIDI file** (File) brings its tunes and drums in. **Note repeat** plays held notes on the grid.
 
+### 🎚️ Playlist tracks
+- **+ Track** under the last track adds one. Each track can have its own **colour and icon** (··· on the track, or right-click), and moves up or down when you drag its name.
+- **Select tool (E)**: drag a box over the clips. **Shift+click** selects from the last clicked clip to this one, **Ctrl+click** adds one more.
+
 ### 📈 Effects as curves in the playlist
 Right-click a pattern or a sound in the playlist, choose **Add an effect with a curve**, and the effect appears as a curve right under the clip. A reverb comes in where the line rises and leaves where it falls.
 - **Click** to add a point, **drag** to move it, pull the small dot on a line to **bend** it, or draw the whole curve by hand with the **Paint** tool. Ready shapes: rise, fall, dip, a pump on every beat.
@@ -60,7 +64,7 @@ Right-click a pattern or a sound in the playlist, choose **Add an effect with a 
 - Exports follow the curves too. Drag the lower edge of a track's name to make it higher.
 
 ### 🗂️ Project library
-Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. Tick several songs to delete them together. A new song opens with a kick, a snare, a hi-hat and a clap in the rack.
+Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. Drag a box over several songs with the mouse, as on the desktop, to delete them together. A new song opens with a kick, a snare, a hi-hat and a clap in the rack.
 
 ### 🎻 Real instruments (recorded, free)
 **32 sampled instruments** recorded from real players: solo violin, violin/viola/cello sections, contrabass, harps, flute, clarinet, oboe, bassoon, **tenor and soprano saxophone**, harmonica, trumpet, horn, trombone, tuba, **clean, jazz and distorted electric guitar**, Steinway grand and upright piano, vibraphone, marimba, dan tranh, **darbuka, bendir (frame drum)**, congas and orchestral percussion. Each downloads once (a few MB) the first time you play it, then works offline. Open them from the F8 picker or **Tools › Sound library**.
@@ -78,7 +82,7 @@ A 4×4 grid of square pads that keep their shape at any window size. Each pad pl
 **Patterns › From a template** adds ready-made beats in many styles: Trap, Drill, Boom Bap, Lo-fi, House, Techno, Disco, UK Garage, Rock, Funk, Pop, Metal, Jazz, Reggaeton, Afrobeat, Dancehall, Drum & Bass, Dubstep, **Tunisian (Fazzani, Stambeli, Mezoued)** and **Arabic (Maqsum, Baladi, Saidi, Malfuf)**. Musi-Co picks the right sounds from the packs.
 
 ### 🎙️ Record your voice
-The **Record audio** window walks you through it: choose the microphone, check the level, hear yourself (monitoring), pick the mixer track and press Record. The take lands in the playlist at the playhead. A 3-second **mic check** records and plays you back.
+The **Record audio** window walks you through it: choose the microphone, check the level, hear yourself (monitoring), pick the mixer track and press Record. The take lands in the playlist at the playhead, on a track of its own. A 3-second **mic check** records and plays you back.
 
 ### 🎤 Voice Live (beatbox and sing into instruments, live)
 Press the **microphone button** in the toolbar (or **Shift + F3**). As you make a sound, Musi-Co plays it: there is no recording step and no waiting.

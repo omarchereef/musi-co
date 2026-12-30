@@ -30,8 +30,10 @@ pub struct Opened { pub remote: Remote, pub sr: f32, pub device: String, pub buf
 #[derive(Default, Clone, Debug)]
 pub struct Lists { pub outs: Vec<String>, pub mics: Vec<String>, pub asio: Vec<String> }
 
-enum Msg { Open(Want), List, Lost, Close }
-pub enum News { Opened(Box<Opened>), Lists(Lists) }
+enum Msg { Open(Want), List, Look, Lost, Close }
+pub enum News { Opened(Box<Opened>), Lists(Lists),
+    /// What Windows has now: outputs and microphones.
+    Devices(Vec<String>, Vec<String>) }
 pub struct Audio { tx: Sender<Msg>, pub news: Receiver<News>, closed: Receiver<()> }
 
 impl Audio {
@@ -46,6 +48,8 @@ impl Audio {
     }
     pub fn open(&self, w: Want) { let _ = self.tx.send(Msg::Open(w)); }
     pub fn list(&self) { let _ = self.tx.send(Msg::List); }
+    /// Only what can be plugged in and out: leaves the ASIO drivers alone, as one of them may be playing.
+    pub fn look(&self) { let _ = self.tx.send(Msg::Look); }
 }
 /// An ASIO driver that is still running when the program ends takes it down with a crash, and can stay busy.
 impl Drop for Audio { fn drop(&mut self) { let _ = self.tx.send(Msg::Close); let _ = self.closed.recv_timeout(Duration::from_secs(3)); } }
@@ -62,6 +66,7 @@ fn run(rx: &Receiver<Msg>, back: &Sender<Msg>, news: &Sender<News>, wake: &(impl
     while let Ok(m) = rx.recv() {
         match m {
             Msg::List => { let _ = news.send(News::Lists(lists())); wake(); continue; }
+            Msg::Look => { let (o, m) = devices(); let _ = news.send(News::Devices(o, m)); wake(); continue; }
             Msg::Close => break,
             Msg::Open(w) => want = w,
             Msg::Lost => {
@@ -79,7 +84,7 @@ fn run(rx: &Receiver<Msg>, back: &Sender<Msg>, news: &Sender<News>, wake: &(impl
             open(&Want { mic_on: false, ..want.clone() }, back).or_else(|_| open(&Want::default(), back))
         }).unwrap_or_else(|_| silent());
         now = r;
-        let trouble = o.trouble.clone().or(trouble);
+        let trouble = elsewhere(&want, &o, o.trouble.clone().or(trouble));
         if news.send(News::Opened(Box::new(Opened { trouble, ..o }))).is_err() { break; }
         wake();
     }
@@ -98,11 +103,21 @@ fn asio_names() -> Vec<String> {
     #[cfg(not(windows))]
     vec![]
 }
-fn lists() -> Lists {
+fn tidy(mut v: Vec<String>) -> Vec<String> { v.retain(|n| !n.is_empty()); v.dedup(); v }
+fn devices() -> (Vec<String>, Vec<String>) {
     let h = cpal::default_host();
-    let mut l = Lists { outs: h.output_devices().map(|d| d.map(|d| name(&d)).collect()).unwrap_or_default(), mics: h.input_devices().map(|d| d.map(|d| name(&d)).collect()).unwrap_or_default(), asio: asio_names() };
-    for v in [&mut l.outs, &mut l.mics, &mut l.asio] { v.retain(|n| !n.is_empty()); v.dedup(); }
-    l
+    (tidy(h.output_devices().map(|d| d.map(|d| name(&d)).collect()).unwrap_or_default()), tidy(h.input_devices().map(|d| d.map(|d| name(&d)).collect()).unwrap_or_default()))
+}
+fn lists() -> Lists { let (outs, mics) = devices(); Lists { outs, mics, asio: tidy(asio_names()) } }
+
+/// Everywhere the sound can go, whichever driver is in use: whether it is an ASIO driver, and its name (none: the one Windows uses).
+pub fn places(l: &Lists) -> Vec<(bool, String)> {
+    std::iter::once((false, String::new())).chain(l.outs.iter().map(|n| (false, n.clone()))).chain(l.asio.iter().map(|n| (true, n.clone()))).collect()
+}
+/// Says so when the sound does not come from where it was sent.
+fn elsewhere(w: &Want, o: &Opened, trouble: Option<String>) -> Option<String> {
+    if w.out.is_empty() || o.silent || o.device == w.out { return trouble; }
+    Some(match trouble { Some(e) => format!("{e} Playing through {} instead.", o.device), None => format!("{} is not connected. Playing through {} instead.", w.out, o.device) })
 }
 
 /// Nothing chosen: an interface's own driver before the general ones.
@@ -420,6 +435,21 @@ mod tests {
         assert_eq!(best_asio(&n(&["Realtek ASIO"])).unwrap(), "Realtek ASIO");
         assert!(best_asio(&[]).is_none());
     }
+    #[test]
+    fn the_speakers_are_there_with_an_asio_driver_too() {
+        let s = |s: &str| s.to_string();
+        let l = Lists { outs: vec![s("Speakers (fifine Microphone)")], mics: vec![], asio: vec![s("UMC ASIO Driver")] };
+        assert_eq!(places(&l), [(false, s("")), (false, s("Speakers (fifine Microphone)")), (true, s("UMC ASIO Driver"))]);
+    }
+    #[test]
+    fn a_missing_output_is_told() {
+        let o = Opened { device: "Realtek".into(), silent: false, ..silent().1 };
+        let w = |out: &str| Want { out: out.into(), ..Default::default() };
+        assert_eq!(elsewhere(&w(""), &o, None), None);
+        assert_eq!(elsewhere(&w("Realtek"), &o, None), None);
+        assert_eq!(elsewhere(&w("fifine"), &o, None).unwrap(), "fifine is not connected. Playing through Realtek instead.");
+        assert_eq!(elsewhere(&w("fifine"), &o, Some("fifine: busy.".into())).unwrap(), "fifine: busy. Playing through Realtek instead.");
+    }
     /// A 44.1 kHz microphone whose clock runs 0.1% fast, into 48 kHz: the delay must stay short and the pitch right.
     #[test]
     fn a_microphone_with_another_clock_stays_in_step() {
@@ -498,9 +528,10 @@ mod tests {
         use musico_core::engine::Cmd;
         let a = Audio::start(|| ());
         a.list();
+        let there = std::cell::RefCell::new(Lists::default());
         let open = |w: Want| {
             a.open(w);
-            loop { match a.news.recv_timeout(Duration::from_secs(30)).expect("the sound card answers") { News::Lists(l) => eprintln!("{l:?}"), News::Opened(o) => break o } }
+            loop { match a.news.recv_timeout(Duration::from_secs(30)).expect("the sound card answers") { News::Lists(l) => { eprintln!("{l:?}"); *there.borrow_mut() = l; } News::Devices(o, m) => { let l = there.borrow(); assert_eq!((&o, &m), (&l.outs, &l.mics)); } News::Opened(o) => break o } }
         };
         // as a person does it: the speakers first, then the other driver by mistake, then the microphone
         for w in [Want { asio, ..Default::default() }, Want { asio: !asio, mic_on: true, ..Default::default() }, Want { asio, mic_on: true, buffer: 512, ..Default::default() }] {
@@ -508,6 +539,15 @@ mod tests {
             eprintln!("{} · {} Hz · {} samples · microphone {:?} · {:?}", o.device, o.sr, o.buffer, o.mic, o.trouble);
             assert!(!o.silent && o.trouble.is_none());
             std::thread::sleep(Duration::from_millis(300));
+        }
+        // every place in the list can be chosen by its name, back and forth between the drivers, while Musi-Co looks for new ones
+        let all: Vec<_> = places(&there.borrow()).into_iter().filter(|p| !p.1.is_empty()).collect();
+        assert!(!all.is_empty());
+        for (asio, out) in all.iter().chain(all.iter().rev()).cloned() {
+            a.look();
+            let o = open(Want { asio, out: out.clone(), ..Default::default() });
+            eprintln!("chose {out} (ASIO: {asio}): {} · {:?}", o.device, o.trouble);
+            assert!(o.device == out && !o.silent && o.trouble.is_none());
         }
         let mut o = open(Want { asio, mic_on: true, ..Default::default() });
         eprintln!("{} · {} Hz · {} samples · microphone {:?} · {:?}", o.device, o.sr, o.buffer, o.mic, o.trouble);

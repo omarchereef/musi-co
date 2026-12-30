@@ -207,6 +207,14 @@ pub struct Track {
     /// Its height in the playlist, when it was changed by hand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h: Option<f32>,
+    /// Its label's colour ("#RRGGBB") and icon, when they were chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Takes of the microphone go here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -391,6 +399,14 @@ impl Song {
         i
     }
 
+    /// A new track in the place of track `k`, which moves down with everything below it.
+    pub fn insert_track(&mut self, k: usize) {
+        let n = self.add_track();
+        let t = self.playlist.tracks.remove(n);
+        self.playlist.tracks.insert(k, t);
+        for c in &mut self.playlist.clips { if c.track >= k { c.track += 1; } }
+    }
+
     pub fn channel(&self, id: &str) -> Option<&Channel> { self.channels.iter().find(|c| c.id == id) }
     pub fn channel_mut(&mut self, id: &str) -> Option<&mut Channel> { self.channels.iter_mut().find(|c| c.id == id) }
     pub fn pattern(&self, id: &str) -> Option<&Pattern> { self.patterns.iter().find(|p| p.id == id) }
@@ -408,6 +424,17 @@ impl Song {
         }
         self.mixer.push(Insert::new(self.mixer.len()));
         self.mixer.len() - 1
+    }
+
+    /// Something other than takes of the microphone goes through this mixer track: an instrument, a sound, another track.
+    pub fn insert_in_use(&self, i: usize) -> bool {
+        let take = |c: &Channel| c.kind == "audio" && c.file.as_deref().is_some_and(|f| f.ends_with("_Recording.wav"));
+        self.channels.iter().any(|c| c.insert == Some(i) && !take(c)) || self.mixer.iter().any(|m| m.route == Some(i))
+    }
+    /// The mixer track for takes: the one named "Vocals", or else the one of the earlier takes, or else one that nothing uses and that has no effects.
+    pub fn insert_for_takes(&self) -> Option<usize> {
+        let free = || (1..self.mixer.len()).filter(|i| !self.insert_in_use(*i));
+        free().find(|i| self.mixer[*i].name == "Vocals").or_else(|| free().find(|i| self.channels.iter().any(|c| c.insert == Some(*i)))).or_else(|| free().find(|i| self.mixer[*i].fx.is_empty()))
     }
 
     pub fn add_channel(&mut self, name: &str, what: NewChannel) -> String {
@@ -527,6 +554,59 @@ impl Song {
         self.add_track()
     }
 
+    /// Moves track `k`, with its clips, to the line above track `gap` (the number of tracks: below the last one).
+    pub fn move_track(&mut self, k: usize, gap: usize) {
+        if k >= self.playlist.tracks.len() { return; }
+        let to = if gap > k { gap - 1 } else { gap }.min(self.playlist.tracks.len() - 1);
+        let t = self.playlist.tracks.remove(k);
+        self.playlist.tracks.insert(to, t);
+        for c in &mut self.playlist.clips {
+            if c.track == k { c.track = to; } else if c.track > k && c.track <= to { c.track -= 1; } else if c.track < k && c.track >= to { c.track += 1; }
+        }
+    }
+
+    /// Takes a track out, with the clips on it. The last one stays.
+    pub fn delete_track(&mut self, k: usize) {
+        if k >= self.playlist.tracks.len() || self.playlist.tracks.len() < 2 { return; }
+        self.playlist.tracks.remove(k);
+        self.playlist.clips.retain(|c| c.track != k);
+        for c in &mut self.playlist.clips { if c.track > k { c.track -= 1; } }
+    }
+
+    /// The clips from one to another: in time between the two, and on their tracks and those between them.
+    pub fn clips_between(&self, a: &str, b: &str) -> Vec<String> {
+        let get = |id: &str| self.playlist.clips.iter().find(|c| c.id == id);
+        let (Some(a), Some(b)) = (get(a), get(b)) else { return vec![] };
+        let (from, to) = (a.start.min(b.start), (a.start + a.len).max(b.start + b.len));
+        let on = a.track.min(b.track)..=a.track.max(b.track);
+        self.playlist.clips.iter().filter(|c| on.contains(&c.track) && c.start < to - 1e-6 && c.start + c.len > from + 1e-6).map(|c| c.id.clone()).collect()
+    }
+
+    /// The track for a take of the microphone, never one that holds the music: the track of the earlier takes while it is
+    /// free there, or else an empty one below everything, or else a new one. A muted track is left alone: the take would be silent.
+    pub fn track_for_take(&mut self, start: f64, len: f64) -> usize {
+        let on = |i: usize| self.playlist.clips.iter().filter(move |c| c.track == i);
+        let tracks = &self.playlist.tracks;
+        let mine = |i: usize| tracks[i].takes && on(i).all(|c| c.kind == "audio");
+        let free = |i: usize| on(i).all(|c| c.start >= start + len - 1e-6 || start >= c.start + c.len - 1e-6);
+        if let Some(i) = (0..tracks.len()).find(|i| mine(*i) && !tracks[*i].mute && free(*i)) { return i; }
+        let last = (0..tracks.len()).rev().find(|i| mine(*i) && on(*i).next().is_some());
+        let below = self.playlist.clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
+        let empty = (below..tracks.len()).find(|i| !tracks[*i].mute);
+        let i = match (last, empty) {
+            // the takes stay together
+            (Some(k), _) => { self.insert_track(k + 1); k + 1 }
+            (None, Some(i)) => i,
+            (None, None) => self.add_track(),
+        };
+        let name = (1..).map(|n| if n == 1 { "Vocals".to_string() } else { format!("Vocals {n}") }).find(|n| self.playlist.tracks.iter().all(|t| t.name != *n)).unwrap_or_default();
+        let t = &mut self.playlist.tracks[i];
+        t.takes = true;
+        // a name given by hand stays
+        if t.name.is_empty() || t.name.strip_prefix("Track ").is_some_and(|n| n.parse::<u32>().is_ok()) { t.name = name; }
+        i
+    }
+
     /// Puts an audio file in the playlist as a new channel and clip.
     pub fn add_audio(&mut self, file: &str, name: &str, start: f64, dur_sec: f64, insert: Option<usize>, track: Option<usize>) -> String {
         let ch = self.add_channel(name, NewChannel::Audio(file));
@@ -579,6 +659,80 @@ mod tests {
             let other = d.playlist.clips.iter().find(|c| c.target == b).unwrap();
             assert_eq!(d.playlist.tracks[other.track].name, "Mine");
         }
+    }
+    #[test]
+    fn takes_have_tracks_of_their_own() {
+        let mut d = Song::new("t", 120.0);
+        d.playlist = Default::default();
+        let beat = d.patterns[0].id.clone();
+        for (k, at) in [(0, 16.0), (1, 0.0)] { d.place_pattern(&beat, at, k); }
+        d.playlist.tracks[0].name = "Drums".into();
+        d.playlist.tracks[1].name = "Bass".into();
+        // the drums are silent at the beginning, and still the take is not put there
+        let take = |d: &mut Song, at: f64| { let t = d.track_for_take(at, 8.0); d.add_audio("media:v.wav", "Recording", at, 4.0, None, Some(t)); t };
+        assert_eq!(take(&mut d, 0.0), 2);
+        assert_eq!(d.playlist.tracks[2].name, "Vocals");
+        // later in the song: the same track. Over the first one: the track under it, and what was there moves down
+        assert_eq!(take(&mut d, 8.0), 2);
+        let c = d.add_track();
+        d.playlist.tracks[c].name = "Curve".into();
+        d.place_pattern(&beat, 0.0, c);
+        assert_eq!(take(&mut d, 4.0), 3);
+        assert_eq!(d.playlist.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Drums", "Bass", "Vocals", "Vocals 2", "Curve"]);
+        assert_eq!(d.playlist.clips.iter().find(|c| c.target == beat && c.track > 1).unwrap().track, 4);
+        // a muted track would swallow the take
+        d.playlist.tracks[2].mute = true;
+        assert_eq!(take(&mut d, 40.0), 3);
+        // the mark is kept in the file
+        let d: Song = serde_json::from_str(&serde_json::to_string(&d).unwrap()).unwrap();
+        assert!(d.playlist.tracks[2].takes && !d.playlist.tracks[0].takes);
+    }
+    #[test]
+    fn tracks_move_and_go_with_their_clips() {
+        let mut d = Song::new("t", 120.0);
+        d.playlist = Default::default();
+        let beat = d.patterns[0].id.clone();
+        for (k, n) in ["a", "b", "c", "d"].iter().enumerate() { d.place_pattern(&beat, k as f64 * 4.0, k); d.playlist.tracks[k].name = n.to_string(); }
+        // every clip still lies on the track it was put on
+        let look = |d: &Song| { let mut v: Vec<(i64, String)> = d.playlist.clips.iter().map(|c| (c.start as i64 / 4, d.playlist.tracks[c.track].name.clone())).collect(); v.sort(); (d.playlist.tracks.iter().map(|t| t.name.as_str()).collect::<String>(), v.into_iter().map(|x| x.1).collect::<String>()) };
+        for (k, gap, want) in [(0, 3, "bcad"), (3, 0, "dbca"), (1, 1, "dbca"), (1, 2, "dbca"), (0, 4, "bcad")] { d.move_track(k, gap); assert_eq!(look(&d), (want.to_string(), "abcd".to_string())); }
+        d.delete_track(1);
+        assert_eq!(look(&d), ("bad".into(), "abd".into()));
+    }
+    #[test]
+    fn a_range_of_clips() {
+        let mut d = Song::new("t", 120.0);
+        d.playlist = Default::default();
+        let beat = d.patterns[0].id.clone();
+        let mut put = |at: f64, k: usize| d.place_pattern(&beat, at, k).unwrap();
+        let v = [put(0.0, 0), put(4.0, 0), put(8.0, 0), put(12.0, 0), put(4.0, 1), put(4.0, 2)];
+        assert_eq!(d.clips_between(&v[0], &v[2]), v[0..3]);
+        assert_eq!(d.clips_between(&v[2], &v[0]), v[0..3]);
+        assert_eq!(d.clips_between(&v[1], &v[4]), [v[1].clone(), v[4].clone()]);
+    }
+    #[test]
+    fn a_take_does_not_go_through_the_bass() {
+        let mut d = Song::new("t", 120.0);
+        d.channels.clear();
+        d.mixer = (0..4).map(Insert::new).collect();
+        d.add_audio("media:bass.wav", "Bass", 0.0, 4.0, Some(1), None);
+        d.mixer[1].route = Some(2);
+        assert_eq!(d.insert_for_takes(), Some(3));
+        d.add_audio("media:x_Recording.wav", "Mine", 0.0, 4.0, Some(3), None);
+        assert_eq!(d.insert_for_takes(), Some(3));
+        d.add_audio("media:s.wav", "Sax", 0.0, 4.0, Some(3), None);
+        assert_eq!(d.insert_for_takes(), None);
+    }
+    #[test]
+    fn a_take_uses_the_empty_track_made_for_it() {
+        let mut d = Song::new("t", 120.0);
+        d.playlist = Default::default();
+        let beat = d.patterns[0].id.clone();
+        d.place_pattern(&beat, 16.0, 0);
+        let t = d.add_track();
+        d.playlist.tracks[t].name = "My rap".into();
+        assert_eq!(d.track_for_take(0.0, 8.0), t);
+        assert_eq!((d.playlist.tracks.len(), d.playlist.tracks[t].name.as_str()), (2, "My rap"));
     }
     #[test]
     fn a_midi_file_becomes_a_pattern() {
