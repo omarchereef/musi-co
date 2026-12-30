@@ -60,7 +60,7 @@ Right-click a pattern or a sound in the playlist, choose **Add an effect with a 
 - Exports follow the curves too. Drag the lower edge of a track's name to make it higher.
 
 ### 🗂️ Project library
-Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. Tick several songs to delete them together. A new song opens with a kick, a snare, a hi-hat and a clap in the rack.
+Your songs as covers: each with its own picture, icon and colour, a search box, and a card for a new song. Drag a box over several songs with the mouse, as on the desktop, to delete them together. A new song opens with a kick, a snare, a hi-hat and a clap in the rack.
 
 ### 🎻 Real instruments (recorded, free)
 **32 sampled instruments** recorded from real players: solo violin, violin/viola/cello sections, contrabass, harps, flute, clarinet, oboe, bassoon, **tenor and soprano saxophone**, harmonica, trumpet, horn, trombone, tuba, **clean, jazz and distorted electric guitar**, Steinway grand and upright piano, vibraphone, marimba, dan tranh, **darbuka, bendir (frame drum)**, congas and orchestral percussion. Each downloads once (a few MB) the first time you play it, then works offline. Open them from the F8 picker or **Tools › Sound library**.
