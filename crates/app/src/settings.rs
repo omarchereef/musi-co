@@ -1,6 +1,6 @@
 //! The settings: pages at the left, each a list of rows.
 use crate::app::{App, SNAPS};
-use crate::audio::{Pick, best_cable, far_end, is_cable};
+use crate::audio::{Pick, best_cable, far_end, is_cable, places};
 use crate::look::*;
 use crate::recorder::level;
 use crate::widgets::*;
@@ -185,6 +185,9 @@ impl App {
 
     fn pane_audio(&mut self, ui: &mut Ui) {
         let t = th();
+        // what is plugged in while this page is open shows up by itself
+        if !self.opening && self.looked.is_none_or(|t| t.elapsed().as_secs_f32() > 2.0) { self.looked = Some(std::time::Instant::now()); self.audio.look(); }
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
         let mut w = self.want.clone();
         let list = |v: &[String]| std::iter::once(AUTO.to_string()).chain(v.iter().cloned()).collect::<Vec<_>>();
         let or = |s: &str| if s.is_empty() { AUTO.to_string() } else { s.to_string() };
@@ -193,8 +196,11 @@ impl App {
         card(ui, "lib:headphones", "Output", Some((&state, t.accent)), |ui| {
             let kinds = ["Windows audio (WASAPI)", "ASIO (low latency)"];
             if let Some(i) = choose(ui, "Driver", "How Musi-Co plays sound.", kinds[usize::from(w.asio)], kinds.map(String::from).into()) { w.asio = i == 1; w.out = self.set.get(if w.asio { "asio" } else { "out" }).into(); }
-            let outs = if w.asio { &self.lists.asio } else { &self.lists.outs };
-            if let Some(i) = choose(ui, if w.asio { "ASIO driver" } else { "Output device" }, if w.asio { "Your interface's own driver is the fastest." } else { "Speakers or headphones." }, &or(&w.out), list(outs)) { w.out = if i == 0 { String::new() } else { outs[i - 1].clone() }; }
+            // speakers and ASIO drivers in one list: picking one sets the driver that goes with it
+            let all = places(&self.lists);
+            let show = |asio: bool, n: &str| if asio { format!("{n} · ASIO") } else { or(n) };
+            let now = show(w.asio, if w.asio && w.out.is_empty() { &self.device } else { &w.out });
+            if let Some(i) = choose(ui, "Output device", if w.asio { "Your interface, or any speakers." } else { "Speakers or headphones." }, &now, all.iter().map(|(a, n)| show(*a, n)).collect()) { (w.asio, w.out) = all[i].clone(); }
             if w.asio && self.lists.asio.is_empty() { ui.label(RichText::new("Windows has no ASIO driver. Install the driver of your audio interface, then start Musi-Co again.").color(t.amber).size(12.0)); }
             let vol = f64::from(self.doc.song().mixer[0].vol_db);
             let r = row(ui, "Volume", "The master track.", 0.0);
@@ -240,7 +246,7 @@ impl App {
             if ui.button("Open the recorder").on_hover_text("Goes through a recording step by step").clicked() { self.open_recorder(); }
         });
         card(ui, "set:audio", "All audio devices", None, |ui| {
-            for (g, ic, list, used) in [("Windows · outputs", "lib:headphones", &self.lists.outs, (!w.asio).then_some(&w.out)), ("Windows · inputs", "lib:mic", &self.lists.mics, (!w.asio && w.mic_on).then_some(&w.mic)), ("ASIO drivers", "set:audio", &self.lists.asio, w.asio.then_some(&w.out))] {
+            for (g, ic, list, used) in [("Windows · outputs", "lib:headphones", &self.lists.outs, (!w.asio).then_some(&self.device)), ("Windows · inputs", "lib:mic", &self.lists.mics, (!w.asio && w.mic_on).then_some(&w.mic)), ("ASIO drivers", "set:audio", &self.lists.asio, w.asio.then_some(&self.device))] {
                 if list.is_empty() { continue; }
                 ui.label(RichText::new(g).font(bold(11.0)).color(t.muted));
                 for n in list {
