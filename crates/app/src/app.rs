@@ -18,7 +18,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Tool { Draw, Paint, Delete, Mute }
+pub enum Tool { Draw, Select, Paint, Delete, Mute }
 
 /// What can be dragged out of the browser.
 #[derive(Clone, Debug, PartialEq)]
@@ -242,9 +242,10 @@ impl App {
         let late = self.late().min(1.0).min(secs * 0.5);
         let ins = self.rec_track();
         let n = 1 + self.doc.song().channels.iter().filter(|c| c.name.starts_with("Recording")).count();
-        self.edit(|d| { d.add_audio(&file, &format!("Recording {n}"), start, secs, Some(ins), None); if let Some(c) = d.playlist.clips.last_mut() { c.off = late; c.len = ((secs - late) * d.bpm / 60.0).max(0.01); } d.mode = "song".into(); });
+        self.edit(|d| { let k = d.track_for_take(start, (secs - late) * d.bpm / 60.0); d.add_audio(&file, &format!("Recording {n}"), start, secs, Some(ins), Some(k)); if let Some(c) = d.playlist.clips.last_mut() { c.off = late; c.len = ((secs - late) * d.bpm / 60.0).max(0.01); } d.mode = "song".into(); });
         self.wins.open(&self.ctx, Win::Playlist);
         self.list.show(start);
+        self.list.reveal = self.doc.song().playlist.clips.last().map(|c| c.id.clone());
         if peak < crate::recorder::QUIET { self.fail("The take is silent: nothing came from the microphone. Look at the levels in the recorder, and try the other input."); } else { self.say(format!("Recorded {secs:.1} s")); }
     }
     /// At once, also in the middle of a drag.
@@ -367,7 +368,7 @@ impl App {
                 Key::ArrowUp | Key::ArrowDown => { let up = if k == Key::ArrowUp { 1 } else { -1 }; if m.alt && self.in_rack() { let id = self.ch.clone(); self.move_channel(&id, -i64::from(up)); } else if m.alt { self.octave = (self.octave + up).clamp(0, 8); } else { self.nudge(0.0, up * if m.shift { 12 } else { 1 }); } }
                 Key::ArrowLeft => self.nudge(-1.0, 0), Key::ArrowRight => self.nudge(1.0, 0),
                 Key::Plus | Key::Equals => self.step_pattern(1), Key::Minus => self.step_pattern(-1),
-                Key::P | Key::D | Key::B | Key::T if !self.typing => { self.roll.erase = k == Key::D; self.tool = match k { Key::P => Tool::Draw, Key::D => Tool::Delete, Key::B => Tool::Paint, _ => Tool::Mute }; }
+                Key::P | Key::D | Key::B | Key::T | Key::E if !self.typing => { self.roll.erase = k == Key::D; self.tool = match k { Key::P => Tool::Draw, Key::D => Tool::Delete, Key::B => Tool::Paint, Key::E => Tool::Select, _ => Tool::Mute }; }
                 Key::L => { let s = !self.doc.song().song_mode(); self.set_mode(s); }
                 _ if self.typing && !repeat && !m.alt => if let Some((_, n)) = KEYS.iter().find(|x| x.0 == k) {
                     let p = (12 * self.octave + n).clamp(0, 127);

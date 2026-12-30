@@ -20,12 +20,10 @@ impl App {
     }
     pub fn open_recorder(&mut self) {
         self.wins.open(&self.ctx.clone(), Win::Recorder);
-        // not through the effects of the kick: a track of its own
+        // not through the effects of the kick or the bass: a track of its own
         let s = self.song();
-        let used = |i: usize| s.channels.iter().any(|c| c.kind != "audio" && c.insert == Some(i));
-        if self.ins == 0 || used(self.ins) {
-            let free = |i: &usize| !used(*i);
-            if let Some(i) = (1..s.mixer.len()).filter(free).find(|i| s.mixer[*i].name == "Vocals").or_else(|| (1..s.mixer.len()).find(free)) { self.ins = i; }
+        if self.ins == 0 || s.insert_in_use(self.ins) {
+            self.ins = match s.insert_for_takes() { Some(i) => i, None => self.edit(|d| { let n = d.mixer.len(); d.mixer.push(Insert { name: "Vocals".into(), ..Insert::new(n) }); n }) };
         }
         if self.mic.is_none() { self.want.mic_on = true; self.reopen(); }
     }
@@ -110,8 +108,7 @@ impl App {
             if let Some(i) = pick(ui, r, "to", names.get(self.ins.max(1)).map_or("", |s| s.as_str()), || names.clone()) {
                 self.ins = if i > 0 { i } else {
                     self.edit(|d| {
-                        let used: Vec<usize> = d.channels.iter().filter_map(|c| c.insert).collect();
-                        let k = (1..d.mixer.len()).find(|i| !used.contains(i) && d.mixer[*i].fx.is_empty()).unwrap_or_else(|| { let n = d.mixer.len(); d.mixer.push(Insert::new(n)); n });
+                        let k = (1..d.mixer.len()).find(|i| !d.insert_in_use(*i) && d.channels.iter().all(|c| c.insert != Some(*i)) && d.mixer[*i].fx.is_empty()).unwrap_or_else(|| { let n = d.mixer.len(); d.mixer.push(Insert::new(n)); n });
                         d.mixer[k].name = "Vocals".into();
                         k
                     })

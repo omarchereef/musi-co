@@ -19,19 +19,30 @@ enum Act {
     /// The same on a point of a curve: always a menu.
     RightPoint(Pos2, String, usize),
     Curve(Held), /** a track's lower edge: which one, its height, where it was taken */ High(usize, f32, f32),
-    Paint(f64), Erase, Mute(HashSet<String>), Box(Pos2), Seek, Pan(Pos2, Vec2),
+    Paint(f64), Erase, Mute(HashSet<String>),
+    /// A rectangle: where it began, from the top left of the song, and what was selected before.
+    Box(Vec2, HashSet<String>),
+    /// Shift on a clip: moved, it is a copy; let go, everything up to it is selected. Which clip, and where it was taken: place, beat, track.
+    Shift(String, Pos2, f64, i64),
+    /// A track being moved, and the line it would go to.
+    Track(usize, usize),
+    Seek, Pan(Pos2, Vec2),
 }
-pub struct List { pub mark: f64, pub sel: HashSet<String>, pub clip: Vec<Clip>, /// The sound that a click places, instead of the pattern.
+pub struct List { pub mark: f64, pub sel: HashSet<String>, pub clip: Vec<Clip>, /// The clip that was clicked last: a range with Shift begins there.
+    from: Option<String>, /// The sound that a click places, instead of the pattern.
     pub brush: Option<String>, /// A clip to scroll to, up or down.
-    pub reveal: Option<String>, zoom: f32, at: Vec2, act: Option<Act> }
-impl Default for List { fn default() -> Self { List { mark: 0.0, sel: HashSet::new(), clip: vec![], brush: None, reveal: None, zoom: 22.0, at: Vec2::ZERO, act: None } } }
+    pub reveal: Option<String>, zoom: f32, at: Vec2, /// Where the song's first beat and first track are on the screen.
+    corner: Pos2, act: Option<Act> }
+impl Default for List { fn default() -> Self { List { mark: 0.0, sel: HashSet::new(), clip: vec![], from: None, brush: None, reveal: None, zoom: 22.0, at: Vec2::ZERO, corner: Pos2::ZERO, act: None } } }
 
 impl List { /// Scrolls so that this beat is near the left edge.
     pub fn show(&mut self, beat: f64) { self.at.x = (beat as f32 * self.zoom - 40.0).max(0.0); } }
 
 const PICK: f32 = 134.0;
-const HEADS: f32 = 132.0;
+const HEADS: f32 = 156.0;
 const RULER: f32 = 24.0;
+/// The room under the last track, for the button that adds one.
+const ADD: f32 = 40.0;
 
 /// Where each track begins, from the top of the first, and at the end where the last one ends.
 fn tops(s: &Song) -> Vec<f32> { let mut y = 0.0; std::iter::once(0.0).chain((0..s.playlist.tracks.len()).map(|k| { y += s.track_height(k); y })).collect() }
@@ -41,8 +52,8 @@ impl App {
         let t = th();
         let s = self.song();
         let mut x = head.left();
-        let tools = [Tool::Draw, Tool::Paint, Tool::Delete, Tool::Mute];
-        let b: Vec<(&str, bool)> = ["t:draw|Draw", "t:paint|Paint", "t:erase|Delete", "t:mute|Mute"].into_iter().zip(tools.iter().map(|k| *k == self.tool)).collect();
+        let tools = [Tool::Draw, Tool::Select, Tool::Paint, Tool::Delete, Tool::Mute];
+        let b: Vec<(&str, bool)> = ["t:draw|Draw", "t:select|Select", "t:paint|Paint", "t:erase|Delete", "t:mute|Mute"].into_iter().zip(tools.iter().map(|k| *k == self.tool)).collect();
         if let Some(i) = self.head_btns(ui, &mut x, head, &b) { self.tool = tools[i]; }
         x += 8.0;
         if let Some(i) = self.head_btns(ui, &mut x, head, &[("−", false), ("+", false)]) { self.list.zoom = (self.list.zoom * if i == 0 { 0.75 } else { 1.333 }).clamp(3.0, 300.0); }
@@ -69,12 +80,13 @@ impl App {
         let th_of = |k: usize| tops.get(k + 1).map_or(46.0, |b| b - tops[k]);
         if let Some(k) = self.list.reveal.take().and_then(|id| s.playlist.clips.iter().find(|c| c.id == id).map(|c| c.track)) { self.list.at.y = self.list.at.y.max(tops[k + 1] - grid.height()).min(tops[k]); }
         let end = s.song_beats().max(64.0) as f32 + 64.0;
-        self.list.at = self.list.at.clamp(Vec2::ZERO, vec2((end * z - grid.width()).max(0.0), (tops[tops.len() - 1] - grid.height()).max(0.0)));
+        self.list.at = self.list.at.clamp(Vec2::ZERO, vec2((end * z - grid.width()).max(0.0), (tops[tops.len() - 1] + ADD - grid.height()).max(0.0)));
         // while playing, turn the page when the playhead leaves the view
         let live = s.song_mode() && self.playing();
         let now = if s.song_mode() { self.pos() } else { self.list.mark };
         if live && self.list.act.is_none() { let x = now as f32 * z - self.list.at.x; if x > grid.width() - 20.0 || x < 0.0 { self.list.at.x = (now as f32 * z - 40.0).max(0.0); } }
         let at = self.list.at;
+        self.list.corner = grid.min - at;
         let bx = |b: f64| grid.left() + b as f32 * z - at.x;
         let ty = |k: usize| grid.top() + tops[k.min(tops.len() - 1)] - at.y;
 
@@ -108,8 +120,8 @@ impl App {
         // the part of a curve that is under the mouse; its name bar is the clip as usual
         let part = hit.map(|i| (i, &s.playlist.clips[i])).filter(|x| x.1.kind == "auto").and_then(|(i, c)| { let g = Plot::new(ids[i], c, z); Some((c, g, g.grab(c, ptr)?)) });
         if resp.contains_pointer() {
-            ui.ctx().set_cursor_icon(match (hit, edge) { _ if part.is_some() && matches!(self.tool, Tool::Draw | Tool::Paint) => match part { Some((_, _, Grab::Bend(_))) => CursorIcon::ResizeVertical, Some((_, _, Grab::Point(_))) if self.tool == Tool::Draw => CursorIcon::Grab, _ => CursorIcon::Crosshair }, (_, Some((a, b))) if (a || b) && self.tool == Tool::Draw => CursorIcon::ResizeHorizontal, (Some(_), _) if self.tool == Tool::Draw => CursorIcon::Move, _ => CursorIcon::Default });
-            self.hint = if hit.is_some_and(|i| s.playlist.clips[i].kind == "auto") { "Click adds a point, drag moves it, the small dot on a line bends it, the Paint tool draws by hand, right-click a point for more. Its name bar moves the curve" } else { "Click places the pattern, drag moves, edges change the length, right-click shows more, right-drag deletes, Ctrl+drag selects, Shift+drag copies" }.into();
+            ui.ctx().set_cursor_icon(match (hit, edge) { _ if part.is_some() && matches!(self.tool, Tool::Draw | Tool::Paint) => match part { Some((_, _, Grab::Bend(_))) => CursorIcon::ResizeVertical, Some((_, _, Grab::Point(_))) if self.tool == Tool::Draw => CursorIcon::Grab, _ => CursorIcon::Crosshair }, (_, Some((a, b))) if (a || b) && self.tool == Tool::Draw => CursorIcon::ResizeHorizontal, (Some(_), _) if matches!(self.tool, Tool::Draw | Tool::Select) => CursorIcon::Move, _ if self.tool == Tool::Select => CursorIcon::Crosshair, _ => CursorIcon::Default });
+            self.hint = if hit.is_some_and(|i| s.playlist.clips[i].kind == "auto") { "Click adds a point, drag moves it, the small dot on a line bends it, the Paint tool draws by hand, right-click a point for more. Its name bar moves the curve" } else if self.tool == Tool::Select { "Drag over the clips to select them. Shift+click selects from the last one clicked to this one, Ctrl+click adds one. Then drag, copy or delete them together" } else { "Click places the pattern, drag moves, edges change the length, right-click shows more, right-drag deletes, Ctrl+drag selects, Shift+click selects up to here, Shift+drag copies" }.into();
             if let Some((c, g, grab)) = part.filter(|_| press && !m.command && matches!(self.tool, Tool::Draw | Tool::Paint)) {
                 self.wins.open(&self.ctx.clone(), Win::Playlist);
                 self.list.sel = [c.id.clone()].into();
@@ -128,6 +140,12 @@ impl App {
         if !down && !sec && !mid { if matches!(self.list.act, Some(Act::Move(..) | Act::Size(..))) && ui.input(|i| i.pointer.any_released()) { self.edit(|d| { let n = d.playlist.clips.iter().map(|c| c.track + 1).max().unwrap_or(0); while d.playlist.tracks.len() < n { d.add_track(); } }); }
             let done = self.list.act.take();
             if let Some(Act::Curve(h)) = &done { self.curve_done(h); }
+            if let Some(Act::Shift(id, ..)) = &done {
+                let from = self.list.from.clone().unwrap_or_else(|| id.clone());
+                let v = s.clips_between(&from, id);
+                self.list.sel = if v.is_empty() { [id.clone()].into() } else { v.into_iter().collect() };
+            }
+            if let Some(Act::Track(k, gap)) = &done && *gap != *k && *gap != *k + 1 { let (k, gap) = (*k, *gap); self.edit(|d| d.move_track(k, gap)); }
             if let Some(Act::RightPoint(at, id, i)) = done { self.spot = Some((at, crate::menus::Spot::Point(id, i), false)); }
             else if let Some(Act::Right(at, id)) = done {
                 if let Some(id) = &id && !self.list.sel.contains(id) { self.list.sel = [id.clone()].into(); }
@@ -162,22 +180,26 @@ impl App {
 
     fn press(&mut self, s: &Song, hit: Option<usize>, edge: Option<(bool, bool)>, beat: f64, track: usize, m: Modifiers, ptr: Pos2) {
         self.wins.open(&self.ctx.clone(), Win::Playlist);
-        if m.command { if !m.shift { self.list.sel.clear(); } self.list.act = Some(Act::Box(ptr)); return; }
+        let spot = ptr - self.list.corner;
+        if m.command && let Some(i) = hit {
+            // one more, or one less
+            let id = s.playlist.clips[i].id.clone();
+            if !self.list.sel.remove(&id) { self.list.sel.insert(id.clone()); self.list.from = Some(id); }
+            self.list.act = Some(Act::Box(spot, self.list.sel.clone()));
+            return;
+        }
+        if m.command || hit.is_none() && self.tool == Tool::Select { if !m.shift { self.list.sel.clear(); } self.list.act = Some(Act::Box(spot, self.list.sel.clone())); return; }
         match (self.tool, hit) {
             (Tool::Delete, _) => self.list.act = Some(Act::Erase),
             (Tool::Mute, _) => self.list.act = Some(Act::Mute(HashSet::new())),
             (_, Some(i)) => {
                 let c = s.playlist.clips[i].clone();
+                if m.shift && self.tool != Tool::Paint { self.list.act = Some(Act::Shift(c.id, ptr, beat, track as i64)); return; }
+                self.list.from = Some(c.id.clone());
                 if !self.list.sel.contains(&c.id) { self.list.sel = [c.id.clone()].into(); }
                 if c.kind == "pattern" { self.go_pattern(&c.target); }
-                if let Some((r, l)) = edge.filter(|(r, l)| *r || *l) { let _ = r; self.list.act = Some(Act::Size(c, l)); return; }
-                let mut v: Vec<Clip> = s.playlist.clips.iter().filter(|c| self.list.sel.contains(&c.id)).cloned().collect();
-                if m.shift {
-                    for c in &mut v { c.id = uid(); }
-                    self.list.sel = v.iter().map(|c| c.id.clone()).collect();
-                    let n = v.clone();
-                    self.edit(|d| d.playlist.clips.extend(n));
-                }
+                if let Some((r, l)) = edge.filter(|(r, l)| (*r || *l) && self.tool != Tool::Select) { let _ = r; self.list.act = Some(Act::Size(c, l)); return; }
+                let v: Vec<Clip> = s.playlist.clips.iter().filter(|c| self.list.sel.contains(&c.id)).cloned().collect();
                 self.list.act = Some(Act::Move(v, beat, track as i64));
             }
             (tool, None) => {
@@ -185,7 +207,7 @@ impl App {
                 let b = self.snapped(beat);
                 let new = self.stamp(b, track);
                 if tool == Tool::Paint { self.list.act = Some(Act::Paint(b)); }
-                else if let Some(c) = new.and_then(|id| self.doc.song().playlist.clips.iter().find(|c| c.id == id).cloned()) { self.list.sel = [c.id.clone()].into(); self.list.act = Some(Act::Move(vec![c], beat, track as i64)); }
+                else if let Some(c) = new.and_then(|id| self.doc.song().playlist.clips.iter().find(|c| c.id == id).cloned()) { self.list.sel = [c.id.clone()].into(); self.list.from = Some(c.id.clone()); self.list.act = Some(Act::Move(vec![c], beat, track as i64)); }
             }
         }
     }
@@ -196,7 +218,16 @@ impl App {
         match &mut act {
             Act::Seek => { let b = self.rounded(beat); if (b - self.list.mark).abs() > 1e-9 || ui.input(|i| i.pointer.primary_pressed()) { self.list.mark = b; if s.song_mode() { self.send(Cmd::Seek(b)); } } }
             Act::Pan(from, at) => self.list.at = *at - (ptr - *from),
-            Act::RightPoint(..) => {}
+            Act::RightPoint(..) | Act::Track(..) => {}
+            Act::Shift(id, from, b0, t0) => if (ptr - *from).length() > 5.0 {
+                if !self.list.sel.contains(id) { self.list.sel = [id.clone()].into(); }
+                let mut v: Vec<Clip> = s.playlist.clips.iter().filter(|c| self.list.sel.contains(&c.id)).cloned().collect();
+                for c in &mut v { c.id = uid(); }
+                self.list.sel = v.iter().map(|c| c.id.clone()).collect();
+                let n = v.clone();
+                self.edit(|d| d.playlist.clips.extend(n));
+                act = Act::Move(v, *b0, *t0);
+            },
             Act::Curve(h) => self.curve_drag(s, h, ptr, |c| s.playlist.clips.iter().position(|x| x.id == c.id).map_or(Rect::ZERO, |i| ids[i]), self.list.zoom),
             Act::High(k, h, y) => { let (k, h) = (*k, (*h + ptr.y - *y).clamp(30.0, 400.0)); if (s.track_height(k) - h).abs() > 0.5 { self.edit(|d| if let Some(t) = d.playlist.tracks.get_mut(k) { t.h = Some(h); }); } }
             Act::Right(from, id) => if (ptr - *from).length() > 5.0 { let id = id.take(); act = Act::Erase; if let Some(id) = id { self.list.sel.remove(&id); self.edit(|d| d.playlist.clips.retain(|c| c.id != id)); } },
@@ -234,11 +265,16 @@ impl App {
                 }
                 if s.playlist.clips.iter().any(|x| x.id == n.id && ((x.len - n.len).abs() > 1e-9 || (x.start - n.start).abs() > 1e-9)) { self.edit(|d| if let Some(x) = d.playlist.clips.iter_mut().find(|x| x.id == n.id) { *x = n; }); }
             }
-            Act::Box(from) => {
-                let r = Rect::from_two_pos(*from, ptr);
+            Act::Box(from, had) => {
+                // past the edge, the song moves along
+                let by = |a: f32, lo: f32, hi: f32| (a - hi).max(0.0) - (lo - a).max(0.0);
+                let push = vec2(by(ptr.x, grid.left(), grid.right()), by(ptr.y, grid.top(), grid.bottom()));
+                if push != Vec2::ZERO { self.list.at += push * ui.input(|i| i.stable_dt).min(0.05) * 8.0; ui.ctx().request_repaint(); }
+                let r = Rect::from_two_pos(self.list.corner + *from, ptr);
+                if r.width().max(r.height()) < 5.0 { self.list.sel = had.clone(); self.list.act = Some(act); return; }
                 let p = ui.painter().with_clip_rect(grid);
                 p.rect(r, 2, alpha(th().accent, 0.12), Stroke::new(1.0, th().accent), StrokeKind::Inside);
-                self.list.sel = s.playlist.clips.iter().zip(ids).filter(|(_, b)| b.intersects(r)).map(|(c, _)| c.id.clone()).collect();
+                self.list.sel = s.playlist.clips.iter().zip(ids).filter(|(c, b)| b.intersects(r) || had.contains(&c.id)).map(|(c, _)| c.id.clone()).collect();
             }
         }
         self.list.act = Some(act);
@@ -316,6 +352,7 @@ impl App {
             }
             p.add(m);
         }
+        if sel { p.rect_filled(r, 4, Color32::from_white_alpha(38)); }
         p.rect_stroke(r, 4, Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { Color32::WHITE } else { mix(color, Color32::BLACK, 0.25) }), StrokeKind::Inside);
     }
 
@@ -327,15 +364,46 @@ impl App {
         for (k, tr) in s.playlist.tracks.iter().enumerate() {
             let h = Rect::from_min_size(pos2(r.left(), r.top() + tops[k] - y), vec2(r.width(), tops[k + 1] - tops[k] - 1.0));
             if !h.intersects(r) { continue; }
-            shade(u.painter(), h, 0, t.panel3, t.panel);
-            let x = u.interact(h, u.scope_id().with(k), Sense::click());
-            put_in(u.painter(), Rect::from_min_size(h.min + vec2(10.0, 5.0), vec2(90.0, 18.0)), Align::Min, &tr.name, ui_font(12.0), if tr.mute { t.dim } else { t.text });
+            let c = tr.color.as_deref().map(|c| if tr.mute { mix(hex(c), t.dim, 0.75) } else { hex(c) });
+            shade(u.painter(), h, 0, c.map_or(t.panel3, |c| mix(c, t.panel3, 0.62)), c.map_or(t.panel, |c| mix(c, t.panel, 0.78)));
+            if let Some(c) = c { u.painter().rect_filled(Rect::from_min_size(h.min, vec2(4.0, h.height())), 0, c); }
+            let x = u.interact(h, u.scope_id().with(k), Sense::click_and_drag());
+            let ink = if tr.mute { t.dim } else { t.text };
+            if let Some(i) = &tr.icon { icon(u.painter(), h.min + vec2(20.0, 14.0), 16.0, i, if tr.mute { t.dim } else { c.map_or(t.text, |c| mix(c, Color32::WHITE, 0.35)) }); }
+            let from = if tr.icon.is_some() { 33.0 } else { 10.0 };
+            put_in(u.painter(), Rect::from_min_size(h.min + vec2(from, 5.0), vec2(h.width() - from - 28.0, 18.0)), Align::Min, &tr.name, ui_font(12.0), ink);
+            let q = Rect::from_center_size(pos2(h.left() + 20.0, h.top() + 33.0), vec2(22.0, 16.0));
+            if h.height() > 42.0 {
+                let m = u.interact(q, u.scope_id().with(("more", k)), Sense::click()).on_hover_text("Colour, icon, name and more");
+                let open = Popup::is_id_open(u.ctx(), Popup::default_response_id(&m));
+                if m.hovered() || open { u.painter().rect_filled(q, 4, t.panel3); }
+                icon(u.painter(), q.center(), 14.0, "more", if x.hovered() || m.hovered() || open { t.text } else { alpha(t.muted, 0.6) });
+                Popup::menu(&m).show(|ui| self.track_menu(ui, k));
+            }
             if led(&mut u, pos2(h.right() - 14.0, h.center().y), 4.5, ("tm", k), !tr.mute, t.pulse, "Track on or off").clicked() { self.edit(|d| d.playlist.tracks[k].mute ^= true); }
             let e = u.interact(Rect::from_min_max(pos2(h.left(), h.bottom() - 5.0), pos2(h.right(), h.bottom() + 1.0)), u.scope_id().with(("high", k)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeVertical).on_hover_text("Drag to make the track higher. Double-click: as usual");
             if e.double_clicked() { self.edit(|d| d.playlist.tracks[k].h = None); }
             else if e.is_pointer_button_down_on() && self.list.act.is_none() && u.input(|i| i.pointer.primary_pressed()) { self.list.act = Some(Act::High(k, tops[k + 1] - tops[k], u.ctx().pointer_latest_pos().unwrap_or_default().y)); }
+            if x.drag_started_by(PointerButton::Primary) && self.list.act.is_none() { self.list.act = Some(Act::Track(k, k)); }
+            if x.hovered() { self.hint = "Drag a track up or down to move it, double-click renames it, right-click shows colour, icon and more".into(); }
             x.context_menu(|ui| self.track_menu(ui, k));
             if x.double_clicked() { self.ask = Some(crate::app::Ask::Name("Rename the track".into(), tr.name.clone(), Box::new(move |a, s| a.edit(|d| if let Some(t) = d.playlist.tracks.get_mut(k) { t.name = s; })))); }
+        }
+        let b = Rect::from_min_size(pos2(r.left() + 8.0, r.top() + tops[tops.len() - 1] - y + 7.0), vec2(r.width() - 16.0, 26.0));
+        if b.intersects(r) && btn(&mut u, b, "newtrack", "+ Track", false).on_hover_text("Add a track. Double-click its name to rename it").clicked() {
+            self.edit(|d| { d.add_track(); });
+            self.list.at.y = f32::MAX; // down to the new one
+        }
+        if let Some(Act::Track(k, gap)) = &mut self.list.act {
+            let at = u.ctx().pointer_latest_pos().unwrap_or_default().y;
+            let f = at - r.top() + y;
+            *gap = (0..tops.len()).min_by(|a, b| (tops[*a] - f).abs().total_cmp(&(tops[*b] - f).abs())).unwrap_or(0);
+            u.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            if let Some(h) = tops.get(*k + 1) { u.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.top() + tops[*k] - y), pos2(r.right(), r.top() + h - y)), 0, alpha(t.accent, 0.22)); }
+            // no line where nothing would change
+            if *gap != *k && *gap != *k + 1 { let l = r.top() + tops[*gap] - y; ui.painter().hline(r.left()..=ui.max_rect().right(), l.clamp(r.top() + 1.0, r.bottom() - 1.0), Stroke::new(3.0, t.accent)); }
+            let push = (at - r.bottom()).max(0.0) - (r.top() - at).max(0.0);
+            if push != 0.0 { self.list.at.y += push * u.input(|i| i.stable_dt).min(0.05) * 8.0; u.ctx().request_repaint(); }
         }
     }
 

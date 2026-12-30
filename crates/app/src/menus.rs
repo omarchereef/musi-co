@@ -16,6 +16,14 @@ pub const LENGTHS: [(f64, &str); 6] = [(4.0, "1 bar"), (2.0, "1/2"), (1.0, "1/4"
 const CHORDS: [(&str, &[i32]); 9] = [("Major", &[0, 4, 7]), ("Minor", &[0, 3, 7]), ("7th", &[0, 4, 7, 10]), ("Major 7th", &[0, 4, 7, 11]), ("Minor 7th", &[0, 3, 7, 10]), ("Sus4", &[0, 5, 7]), ("Power (5th)", &[0, 7, 12]), ("Diminished", &[0, 3, 6]), ("Hijaz (Arabic)", &[0, 1, 4, 7])];
 const COLOUR_NAMES: [(&str, &str); 12] = [("Coral", "#FF5A3C"), ("Teal", "#2FD3B5"), ("Amber", "#E8B04B"), ("Periwinkle", "#8C9BFF"), ("Violet", "#C98BFF"), ("Sky", "#5BC0F8"), ("Pink", "#F27BB0"), ("Lime", "#9BD36A"), ("Orange", "#F2994A"), ("Cyan", "#56CCF2"), ("Red", "#E70013"), ("Yellow", "#F2D94E")];
 
+/// The icons a playlist track can have.
+const TRACK_ICONS: [(&str, &str); 24] = [
+    ("lib:mic", "Voice"), ("lib:drum", "Drums"), ("mouth:kick", "Kick"), ("mouth:snare", "Snare"), ("mouth:hat", "Hi-hat"), ("mouth:clap", "Clap"),
+    ("mouth:tom", "Tom"), ("mouth:crash", "Cymbal"), ("lib:guitar", "Guitar, bass"), ("lib:keys", "Piano, keys"), ("lib:trumpet", "Trumpet, brass"), ("mouth:bass", "Bass, 808"),
+    ("lib:vinyl", "Vinyl"), ("lib:wave", "Sound"), ("lib:note", "Melody"), ("lib:notes", "Note"), ("lib:headphones", "Headphones"), ("lib:bolt", "Lightning"),
+    ("lib:fire", "Fire"), ("lib:star", "Star"), ("lib:heart", "Heart"), ("lib:moon", "Moon"), ("lib:sun", "Sun"), ("lib:rocket", "Rocket"),
+];
+
 pub fn header(ui: &mut Ui, s: &str) { ui.label(RichText::new(s).font(bold(11.0)).color(th().dim)); }
 fn item(ui: &mut Ui, s: &str, key: &str) -> bool { ui.add(Button::new(s).shortcut_text(key)).clicked() }
 fn can(ui: &mut Ui, yes: bool, s: &str, key: &str) -> bool { ui.add_enabled(yes, Button::new(s).shortcut_text(key)).clicked() }
@@ -167,7 +175,7 @@ impl App {
         if item(ui, "Import a sound here…", "") && let Some(f) = crate::app::ask_sound() { self.add_sound_file(&f, Some((beat, k))); }
         if item(ui, "Play from here", "") { if !s.song_mode() { self.set_mode(true); self.sync(); } self.list.mark = beat; self.send(Cmd::Play(beat)); }
         ui.separator();
-        ui.menu_button("Tool", |ui| for (t, n) in [(Tool::Draw, "Draw"), (Tool::Paint, "Paint"), (Tool::Delete, "Delete"), (Tool::Mute, "Mute")] { if tick(ui, self.tool == t, n) { self.tool = t; } });
+        ui.menu_button("Tool", |ui| for (t, n) in [(Tool::Draw, "Draw"), (Tool::Select, "Select"), (Tool::Paint, "Paint"), (Tool::Delete, "Delete"), (Tool::Mute, "Mute")] { if tick(ui, self.tool == t, n) { self.tool = t; } });
         ui.menu_button("Track", |ui| self.track_menu(ui, k));
     }
     pub fn track_menu(&mut self, ui: &mut Ui, k: usize) {
@@ -175,12 +183,29 @@ impl App {
         let Some(t) = s.playlist.tracks.get(k) else { return };
         header(ui, &t.name);
         if item(ui, "Rename…", "") { self.rename("Rename the track", &t.name, move |d, n| if let Some(t) = d.playlist.tracks.get_mut(k) { t.name = n; }); }
+        self.colour_menu(ui, move |d, c| if let Some(t) = d.playlist.tracks.get_mut(k) { t.color = Some(c); });
+        ui.menu_button("Icon", |ui| {
+            Grid::new("trackicons").spacing(Vec2::splat(4.0)).show(ui, |ui| for (i, (name, what)) in TRACK_ICONS.iter().enumerate() {
+                let (r, x) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                let on = t.icon.as_deref() == Some(*name);
+                ui.painter().rect_filled(r, 6, if on { th().accent } else if x.hovered() { th().panel3 } else { th().sink2 });
+                icon(ui.painter(), r.center(), 18.0, name, if on { th().ink } else { th().text });
+                if x.on_hover_text(*what).clicked() { self.edit(|d| if let Some(t) = d.playlist.tracks.get_mut(k) { t.icon = Some(name.to_string()); }); ui.close(); }
+                if i % 6 == 5 { ui.end_row(); }
+            });
+        });
+        if (t.color.is_some() || t.icon.is_some()) && item(ui, "No colour or icon", "") { self.edit(|d| if let Some(t) = d.playlist.tracks.get_mut(k) { (t.color, t.icon) = (None, None); }); }
+        ui.separator();
         if item(ui, if t.mute { "Unmute" } else { "Mute" }, "") { self.edit(|d| d.playlist.tracks[k].mute ^= true); }
         if item(ui, "Solo", "") { self.edit(|d| { let alone = d.playlist.tracks.iter().enumerate().all(|(i, t)| t.mute == (i != k)); for (i, t) in d.playlist.tracks.iter_mut().enumerate() { t.mute = !alone && i != k; } }); }
-        if item(ui, "Insert a track above", "") { self.edit(|d| { let n = d.add_track(); let t = d.playlist.tracks.remove(n); d.playlist.tracks.insert(k, t); for c in &mut d.playlist.clips { if c.track >= k { c.track += 1; } } }); }
+        ui.separator();
+        if can(ui, k > 0, "Move up", "") { self.edit(|d| d.move_track(k, k - 1)); }
+        if can(ui, k + 1 < s.playlist.tracks.len(), "Move down", "") { self.edit(|d| d.move_track(k, k + 2)); }
+        if item(ui, "Insert a track above", "") { self.edit(|d| d.insert_track(k)); }
         if item(ui, "Add a track at the end", "") { self.edit(|d| { d.add_track(); }); }
         ui.separator();
         if item(ui, "Delete the clips on this track", "") { self.edit(|d| d.playlist.clips.retain(|c| c.track != k)); }
+        if can(ui, s.playlist.tracks.len() > 1, "Delete the track", "") { self.edit(|d| d.delete_track(k)); }
     }
 
     // ---- patterns ----
